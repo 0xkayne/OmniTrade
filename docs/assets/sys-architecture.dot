@@ -1,87 +1,71 @@
-// 系统架构总览：八个包、分层与依赖方向
-// 源码位置：src/ 全部八个包
+// Omnitrade 四功能架构；实线为运行时调用，虚线为装配或数据访问。
 // 重新生成：scripts/render_diagrams.sh sys-architecture
-
 digraph sys_architecture {
-  graph [
-    fontname="Helvetica", fontsize="20",
-    rankdir=TB, compound=true, nodesep=0.35, ranksep=0.62,
-    labelloc="t",
-    label="Omnitrade 系统架构 · src/ —— 执行流自上而下，适配器依赖市场端口"
-  ];
-  node [fontname="Helvetica", fontsize="12", shape=box, style="rounded,filled"];
-  edge [fontname="Helvetica", fontsize="10", color="#666666"];
+  graph [fontname="Helvetica", fontsize=22, rankdir=TB, compound=true,
+         nodesep=0.38, ranksep=0.65, pad=0.25, bgcolor="#ffffff", labelloc=t,
+         label="Omnitrade | Four independent applications, one shared execution kernel"];
+  node [fontname="Helvetica", fontsize=12, shape=box, style="rounded,filled",
+        margin="0.18,0.14", fillcolor="#ffffff", color="#65758b"];
+  edge [fontname="Helvetica", fontsize=10, color="#65758b", arrowsize=0.7];
 
   subgraph cluster_entry {
-    label="L4 入口 · src/cli"; fontsize="14";
-    color="#6a1b9a"; style="filled,dashed"; fillcolor="#f3eafd";
-    cli [label="onefill CLI\nmain.py · Typer 命令", fillcolor="#ffffff", color="#6a1b9a"];
-    agent [label="agent_api.py\nsubmit_intent_from_dict()", fillcolor="#ffffff", color="#6a1b9a"];
-    boot [label="bootstrap.py · config.py\n依赖装配与网络/凭据选择", fillcolor="#ffffff", color="#6a1b9a"];
+    label="L4 | src/cli | Entry points and composition"; fontsize=15;
+    color="#8261b3"; style="rounded,filled"; fillcolor="#f5f0fc";
+    entry [label="omnitrade-arb   ·   omnitrade-watch   ·   omnitrade-journal   ·   omnitrade-quant\nShared --config / OMNITRADE_CONFIG | networks, accounts, ledger, resource lifecycle", color="#8261b3"];
   }
 
-  subgraph cluster_strategy {
-    label="L3 策略层 · src/strategy —— 决定「要不要做、做多少」"; fontsize="14";
-    color="#a66a14"; style="filled,dashed"; fillcolor="#fff3df";
-    strategy [label="strategy/\n框架 · registry · candles · mtf · watchlist\nsignals/ · algos/\nfunding_arb · price_watch · backtest · trade_log",
-              fillcolor="#ffffff", color="#a66a14"];
+  subgraph cluster_apps {
+    label="L3 | Functional modules | Decisions and task state"; fontsize=15;
+    color="#b58330"; style="rounded,filled"; fillcolor="#fff8e9";
+    { rank=same;
+      arb [label="src/arbitrage\nfunding: funding-rate arbitrage\nspread: price arbitrage\nopportunity -> target -> execution facts", color="#b58330"];
+      quant [label="src/strategy\nlive strategy / backtest / oneFill\nalgorithms and signal rules\npositions from execution feedback", color="#b58330"];
+      watch [label="src/price_watch\nprice monitoring / Telegram\ninjected signal-preview port\nisolated notification state", color="#b58330"];
+      journal [label="src/trade_log\nmanual trade journal\nrecord / list / export\nTradeLogService", color="#b58330"];
+    }
   }
 
-  subgraph cluster_arbitrage {
-    label="L3 套利领域 · src/arbitrage —— 独立双腿执行与恢复"; fontsize="14";
-    color="#a66a14"; style="filled,dashed"; fillcolor="#fff3df";
-    arbitrage [label="arbitrage/\nscanner · profitability · risk\nexecutor · canary · recovery\nlifecycle · normalization · models",
-               fillcolor="#ffffff", color="#a66a14"];
+  subgraph cluster_kernel {
+    label="L2 | src/coordinator | All real order actions use this kernel"; fontsize=15;
+    color="#387957"; style="rounded,filled"; fillcolor="#edf7ef";
+    kernel [label="Intent / IntentLeg → Orchestrator → IntentResult\nPlanner → Validator / RiskValidator → Executor → Reconciler\npersist before send / price protection / idempotency / compensate open / retain close\ninventory ownership / global blocking / query, cancel and recover", color="#387957", penwidth=2];
   }
 
-  subgraph cluster_core {
-    label="L2 执行内核 · src/coordinator —— 决定「怎么执行」"; fontsize="14";
-    color="#3c7a4a"; style="filled,dashed"; fillcolor="#eaf7ed";
-    pipe [label="Orchestrator.submit(intent)\nPlanner → Validator → RiskValidator\n→ Executor → Reconciler\n+ Intent/Plan/Leg 状态机 · protection · timing",
-          fillcolor="#ffffff", color="#3c7a4a", penwidth=2];
+  subgraph cluster_components {
+    label="L1 | Shared components"; fontsize=15;
+    color="#527aaa"; style="rounded,filled"; fillcolor="#eef4fc";
+    { rank=same;
+      market [label="src/market\nInstrument · Quote · Registry\nQuoteFetcher · FundingRateCache · PairMatcher\nBar / CandleService / time aggregation", color="#527aaa"];
+      store [label="src/persistence\nshared SQLite ledger + JSONL audit\nexecution / claims / rates / task state\nidentity-qualified candles / journal\nrow storage, no business dependencies", color="#527aaa"];
+    }
   }
 
-  subgraph cluster_market {
-    label="L1 市场层 · src/market"; fontsize="14";
-    color="#3264a8"; style="filled,dashed"; fillcolor="#e8f1ff";
-    market [label="Asset · Instrument · NetworkType · Quote\nInstrumentRegistry · QuoteFetcher\nPairMatcher · FundingRateCache",
-            fillcolor="#ffffff", color="#3264a8"];
+  subgraph cluster_adapters {
+    label="L0 | src/exchange | Venue adapters and network I/O"; fontsize=15;
+    color="#607084"; style="rounded,filled"; fillcolor="#f2f4f7";
+    exchange [label="Binance · Hyperliquid / CCXT · Arcus\nmarket / account reads; submit / cancel / inspect orders; REST / WS\nnative responses -> internal types", color="#607084"];
   }
 
-  subgraph cluster_persistence {
-    label="L1 持久化层 · src/persistence"; fontsize="14";
-    color="#3264a8"; style="filled,dashed"; fillcolor="#e8f1ff";
-    persist [label="PersistenceStore · schema\nSQLite 状态 + JSONL 审计\n只读写行，不构造领域对象",
-             fillcolor="#ffffff", color="#3264a8"];
-  }
+  obs [label="src/observability | Cross-cutting\nstructured logs / metrics", fillcolor="#f7f7f7"];
+  venues [label="External trading venues", shape=ellipse, fillcolor="#f7f7f7"];
+  note [label="Primary runtime flow: market reads L0 through injected ports, without importing exchange\nNo direct order I/O in L3; L4 injects signal preview and journal service into watch\nCross-venue execution confirms and compensates; it cannot guarantee atomic settlement", shape=note, fontsize=10, fillcolor="#fafafa"];
 
-  subgraph cluster_exchange {
-    label="L0 交易所接入 · src/exchange"; fontsize="14";
-    color="#3264a8"; style="filled,dashed"; fillcolor="#e8f1ff";
-    exch [label="BaseExchange · CCXTExchange · ArcusExchange\nBinanceExchange · binance_clients · ExchangeFactory\nOrderRequest · OrderbookCache · MockExchange",
-          fillcolor="#ffffff", color="#3264a8"];
-  }
-
-  obs [label="observability/ · 横向层\nMetricsEmitter · setup_logging\n任何层可依赖；不依赖业务层",
-       fillcolor="#f5f5f5", color="#555555"];
-  venue [label="外部 venue API", shape=cylinder, style=filled, fillcolor="#f5f5f5", color="#555555"];
-
-
-  // 运行时执行流：入口装配领域对象，策略/套利进入各自的执行路径。
-  cli   -> strategy;
-  cli   -> arbitrage;
-  agent -> pipe;
-  boot  -> pipe [label="装配依赖", style=dashed];
-  strategy -> pipe [label="funding_arb / order", style=bold, color="#6a1b9a", fontcolor="#6a1b9a"];
-  arbitrage -> market [label="Instrument / NetworkType"];
-  arbitrage -> exch [label="OrderRequest / venue adapter"];
-  pipe -> market;
-  pipe -> persist;
-  pipe -> exch [label="发单 / 撤单 / 查询", style=bold];
-  pipe -> obs [label="指标 · 日志", style=dashed];
-  market -> persist [label="缓存行读写"];
-
-  // 适配器把 venue 原始数据构造成 market 领域对象；这是源码允许的 exchange → market 边。
-  exch -> market [label="适配器依赖市场端口", style=bold, color="#3c7a4a", fontcolor="#3c7a4a", constraint=false];
-  exch -> venue [label="网络 I/O", style=bold];
+  entry -> arb;
+  entry -> quant;
+  entry -> watch;
+  entry -> journal;
+  arb -> kernel [label="execution targets", color="#387957", penwidth=2];
+  quant -> kernel [label="live / oneFill", color="#387957", penwidth=2];
+  arb -> market [label="market / opportunities", style=dashed];
+  quant -> market [label="market / backtest", style=dashed];
+  watch -> market [label="monitoring data", style=dashed];
+  journal -> store [label="journal records", style=dashed];
+  kernel -> market [label="plan / validate"];
+  kernel -> store [label="facts / locks / claims"];
+  kernel -> exchange [label="order lifecycle", color="#387957", penwidth=2];
+  market -> store [label="candle cache", style=dashed];
+  market -> exchange [label="injected read port"];
+  kernel -> obs [style=dashed, constraint=false];
+  exchange -> venues;
+  venues -> note [style=invis];
 }

@@ -2,7 +2,7 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-29
+updated: 2026-10-06
 applies_to: src/ 全部模块；tests/ 与 docs/ 中对凭据的处理
 ---
 
@@ -11,7 +11,7 @@ applies_to: src/ 全部模块；tests/ 与 docs/ 中对凭据的处理
 **语言风格不在这里定义。** Python 怎么写以
 [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) 为准——
 docstring 格式（Args/Returns/Raises）、类型标注、`default_factory`、命名大小写、导入顺序
-都沿用它的结论。把它落到可执行层面的是 `pyproject.toml` 里的 ruff 配置和编辑时自动运行的钩子。
+都沿用它的结论。把它落到可执行层面的是 `pyproject.toml` 里的 ruff 配置和 `scripts/verify.sh` 门禁。
 
 本文只写**本项目在通用风格之上追加的约束**。而且不是"再补充几条规则"，是四条**原则**：
 每条都能推导出它没有被逐条列出的情况。
@@ -76,7 +76,7 @@ Google 风格管 Python 怎么写，管不了这个项目的契约——它不�
 |---|---|
 | 目录层级、允许/禁止的跨层依赖、测试目录对应 | [代码目录结构规范](directory-structure.md) |
 | 类名、函数名、模块词根、角色后缀、领域术语唯一性 | [命名规范](naming-conventions.md) |
-| 副作用顺序、阻断状态等硬约束 | `CLAUDE.md` 的 Critical invariants 清单 |
+| 副作用顺序、阻断状态等硬约束 | [系统架构](../design/sys-architecture.md) §6、[执行可靠性](../design/base-execution-reliability.md)及[状态机](../design/base-state-machine.md) |
 | 文档的增删改流程、提交前检查 | [docs-paradigm](../../docs-paradigm.md) §5、§9 |
 
 ## 能机械化的规则都在测试里

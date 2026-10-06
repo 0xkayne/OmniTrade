@@ -2,8 +2,8 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-30
-applies_to: onefill CLI, src/cli/agent_api.py and tests/e2e/test_dex_testnet.py
+updated: 2026-10-04
+applies_to: Omnitrade CLI, src/cli/agent_api.py and tests/e2e/test_dex_testnet.py
 ---
 
 # Examples
@@ -24,7 +24,7 @@ by default; real testnet orders require `--dex-testnet-trades` and retain per-or
 ### Preview a split order
 
 ```bash
-uv run onefill order --dry-run \
+uv run omnitrade-quant onefill order --dry-run \
   --base BTC --quote-preference USDT,USDC \
   --product spot --side buy --type market \
   --total-notional-usd 100 \
@@ -35,7 +35,7 @@ uv run onefill order --dry-run \
 ### Execute it with a slippage cap
 
 ```bash
-uv run onefill order \
+uv run omnitrade-quant onefill order \
   --base BTC --quote-preference USDT,USDC \
   --product spot --side buy --type market \
   --total-notional-usd 1000 \
@@ -52,7 +52,7 @@ Each leg can override `side`, `product` and `leverage` through the extended `--s
 buys spot on Binance and shorts perp on Hyperliquid at 3× in one intent:
 
 ```bash
-uv run onefill order --dry-run \
+uv run omnitrade-quant onefill order --dry-run \
   --base BTC --quote-preference USDT,USDC \
   --product spot --side buy --type market \
   --total-notional-usd 500 \
@@ -62,8 +62,8 @@ uv run onefill order --dry-run \
 ### Inspect the result
 
 ```bash
-uv run onefill query 7a3f9b2c-…                          # per-leg fills, fees, transitions
-uv run onefill list-intents --status ROLLED_BACK_FAILED  # 50 most recent, filtered
+uv run omnitrade-quant onefill query 7a3f9b2c-…                          # per-leg fills, fees, transitions
+uv run omnitrade-quant onefill list-intents --status ROLLED_BACK_FAILED  # 50 most recent, filtered
 ```
 
 ### Recover a blocked system
@@ -72,38 +72,38 @@ A `ROLLED_BACK_FAILED` intent (also called `NEEDS_MANUAL`) blocks every later in
 acknowledged:
 
 ```bash
-uv run onefill recover           # blocked intents + suggested remediation
-uv run onefill ack <intent-id>   # after manual review, unblocks the system
+uv run omnitrade-quant onefill recover           # blocked intents + suggested remediation
+uv run omnitrade-quant onefill ack <intent-id>   # after manual review, unblocks the system
 ```
 
 ## Venues and instruments
 
 ```bash
-uv run onefill venues                       # configured venues, type, network, symbols
-uv run onefill instruments --base BTC       # BTC pairs across venues
-uv run onefill instruments --venue binance  # everything on one venue
-uv run onefill instruments --market perp    # perp only
-uv run onefill instruments --refresh        # re-fetch instead of using the 24h cache
+uv run omnitrade-quant onefill venues                       # configured venues, type, network, symbols
+uv run omnitrade-quant onefill instruments --base BTC       # BTC pairs across venues
+uv run omnitrade-quant onefill instruments --venue binance  # everything on one venue
+uv run omnitrade-quant onefill instruments --market perp    # perp only
+uv run omnitrade-quant onefill instruments --refresh        # re-fetch instead of using the 24h cache
 ```
 
 ## Funding rate arbitrage
 
 ```bash
-uv run onefill arb scan --base BTC                        # one-shot spread scan
-uv run onefill arb run --base BTC --interval 60 --dry-run # daemon, scan only
-uv run onefill arb positions                              # open hedged positions
-uv run onefill arb history BTC --venue binance            # historical snapshots
+uv run omnitrade-arb funding scan --base BTC                        # one-shot spread scan
+uv run omnitrade-arb funding run --base BTC --interval 60 --dry-run # daemon, scan only
+uv run omnitrade-arb funding positions                              # open hedged positions
+uv run omnitrade-arb funding history BTC --venue binance            # historical snapshots
 ```
 
-Drop `--dry-run` from `arb run` to let the daemon open and close hedged positions itself. The
+Drop `--dry-run` from `omnitrade-arb funding run` to let the daemon open and close hedged positions itself. The
 model and its rationale are in
 [Funding Arbitrage](../../developer-guide/design/strat-funding-arb.md).
 
 ## Price watch and alerts
 
 ```bash
-uv run onefill watch backfill --network mainnet   # seed candles once, then exit
-uv run onefill watch run --network mainnet        # daemon: refresh, evaluate, alert
+uv run omnitrade-watch backfill --network mainnet   # seed candles once, then exit
+uv run omnitrade-watch run --network mainnet        # daemon: refresh, evaluate, alert
 ```
 
 The watchlist lives in `config/watchlist.yaml`; the Telegram `bot_token` and `chat_id` go in
@@ -113,7 +113,7 @@ optional — it only makes that startup seed an incremental top-up.
 ## Backtesting
 
 ```bash
-uv run onefill backtest run --network mainnet \
+uv run omnitrade-quant backtest run --network mainnet \
   --symbols BTC,ETH,SOL --days 30 --timeframe 5m \
   --capital 10000 --per-trade-usd 2000 --fee-rate 0.0005 \
   --buy-drop 0.10 --sell-rise 0.15 --window-days 5 --cooldown 6
@@ -127,11 +127,11 @@ alerts. Without `--symbols` it backtests the whole watchlist, which is slower.
 A hand-recorded per-order journal, separate from the orders Omnitrade executes:
 
 ```bash
-uv run onefill trades record --symbol BTC --side buy --qty 0.01 --price 60000 \
+uv run omnitrade-journal record --symbol BTC --side buy --qty 0.01 --price 60000 \
   --tag 龙头 --strategy "10%破位"
 
-uv run onefill trades list --tag 龙头 --json
-uv run onefill trades export --format csv --out trades.csv
+uv run omnitrade-journal list --tag 龙头 --json
+uv run omnitrade-journal export --format csv --out trades.csv
 ```
 
 ## Calling the same flows from Python

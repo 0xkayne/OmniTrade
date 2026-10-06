@@ -20,6 +20,7 @@ digraph base_state_machine_leg {
   l_sent    [label="SENT\n已提交，等待成交"];
   l_unknown [label="UNKNOWN\n发送或成交状态不明", fillcolor="#fff3df"];
   l_filled  [label="FILLED\n终态", fillcolor="#eaf7ed", color="#3c7a4a"];
+  l_dust [label="RESIDUAL_DUST\n正常现货减仓确认\n保留不可交易残余", fillcolor="#fff3df", color="#a66a14"];
   l_partial [label="PARTIAL_FILLED"];
   l_rejected [label="REJECTED\n终态 · venue 拒单", fillcolor="#e8f1ff", color="#3264a8"];
   l_timeout [label="TIMEOUT\n超过 execute_timeout_seconds", fillcolor="#fff3df", color="#a66a14"];
@@ -37,6 +38,8 @@ digraph base_state_machine_leg {
                        style=bold, color="#b3261e", fontcolor="#b3261e"];
   l_sent -> l_filled;
   l_sent -> l_partial;
+  l_partial -> l_dust [label="正常减仓 · 订单 / 费用已知", color="#a66a14"];
+  l_timeout -> l_dust [label="最终事实确认", style=dashed, color="#a66a14"];
   l_sent -> l_rejected;
   l_sent -> l_timeout;
   l_sent -> l_cancelled [constraint=false];

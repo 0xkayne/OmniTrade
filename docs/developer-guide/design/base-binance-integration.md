@@ -2,7 +2,7 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-29
+updated: 2026-10-04
 applies_to: src/exchange/binance.py, src/exchange/binance_clients.py, src/coordinator/, src/market/ and Binance CLI commands
 ---
 
@@ -102,7 +102,7 @@ Binance 上游环境和模式调整的资料入口见 [API 参考](../../referen
 
 ## 验证与限制
 
-`onefill binance-smoke --family spot|usdm|coinm --network testnet` 默认仅验证目录与盘口。
+`omnitrade-quant onefill binance-smoke --family spot|usdm|coinm --network testnet` 默认仅验证目录与盘口。
 `--account` 增加私有账户和持仓读取；只有 `--allow-orders --notional-cap N` 才调用协调器执行
 一轮受保护模拟交易，并核对恢复基线。主网 smoke 只允许读取。
 

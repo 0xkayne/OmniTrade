@@ -2,13 +2,13 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-30
+updated: 2026-10-04
 applies_to: src/market/
 ---
 
 # Market Layer
 
-The Market layer (`src/market/`) abstracts away venue-specific, quote-specific, and product-specific differences. It is the **only layer** that knows about venue-native symbols and normalized order book structures; raw protocol details remain inside each CCXT or native adapter.
+The Market layer (`src/market/`) abstracts away venue-specific, quote-specific, and product-specific differences. It defines complete instrument identities and normalized observations shared by functional modules and the execution kernel. Raw protocol details remain inside each CCXT or native adapter.
 
 ## Layer map
 
@@ -76,6 +76,8 @@ native contracts × contract size; its base equivalent depends on the execution 
 Market identity is `(venue, network, market_type, venue_symbol)`. Registry selection defaults
 perpetuals to linear unless inverse is explicit, and can filter settlement assets. Cache loading
 selects the adapter network and rebuilds insufficient legacy metadata.
+Instrument construction rejects nonfinite constraints, negative minima/steps/taker fees,
+and invalid contract sizes or leverage. Finite maker rebates remain supported.
 
 ### InstrumentRegistry
 
@@ -90,6 +92,8 @@ class InstrumentRegistry:
 ```
 
 The registry is loaded at startup from each venue adapter's `list_markets()` API, whether that adapter uses CCXT or a native protocol. Results are cached in SQLite with a 24-hour TTL. On subsequent starts, instruments load from the local cache (fast) instead of hitting exchange APIs.
+Loading a cached snapshot preserves its original age. Forced refresh updates only the
+configured venue/network identities, preserving other programs' cached market universes.
 
 **`find_one()`** is the critical method — given a base asset, venue, market type, and ordered quote preferences, it returns the best-matching instrument. For example:
 
@@ -157,3 +161,56 @@ class FundingRateCache:
 ```
 
 Polled funding rate cache (TTL 60s). Used by the funding arbitrage scanner.
+
+
+## Shared candle data and point-in-time context
+
+`Bar` in `src/market/bars.py` is a neutral OHLC observation with timestamp and context.
+`WatchItem` in `src/market/watchlist.py` describes a requested asset, market, quote preference
+and optional venue; YAML loading belongs to the CLI configuration boundary.
+Trading signals, positions, PairBand and the policy to block buys in a downtrend remain in L3.
+
+`CandleService` provides two access paths:
+
+- `ensure_filled(item, ...)` resolves a monitoring/watchlist item using the configured venue
+  preference and returns the resolved Instrument with its rows. A transient fetch failure
+  remains retryable; an unresolvable asset is reported separately.
+- `ensure_instrument(instrument, ...)` fetches only that exact trading instrument. Live strategies
+  cannot silently substitute another exchange or a perpetual series for a spot series.
+
+The shared `market_candles` cache key is network, venue, market_type, venue_symbol and interval.
+Derived series additionally include source_interval, so a 1h aggregation from 5m and from 15m
+remain different caches. `CandleStoreMixin` stores raw columns; CandleService translates an
+Instrument to the persistence `CandleKey`.
+
+`seed_days` controls initial fetching depth; `since_days` controls the returned window.
+Incremental fills preserve the existing retry, pagination and restart-gap behavior.
+`ensure_derived(instrument, interval, since_days=...)` recalculates the requested source
+window using the service's base timeframe. Only complete contiguous source buckets are
+returned; incomplete boundary buckets cannot replace full independently fetched candles.
+Derived rows are persisted with source identity, but previous derived cache rows are never
+trusted as decision inputs. Corrections written by another process therefore appear on the
+next calculation without stale tails or extra invalidation metadata.
+
+`src/market/mtf.py` contains aggregation, merged coarse series and `bar_contexts`.
+Only completed coarse buckets enter the trend at each base timestamp. This data calculation
+is shared by monitoring, simulation and real execution; the buying rule itself is injected
+from `src/strategy/mtf.py`.
+Weekly buckets start on Monday UTC. A flat coarse series is neutral. Batched contexts use
+indexed timestamps rather than rescanning the entire coarse history for each base bar.
+
+Legacy `watch_candles` and `derived_candles` are preserved. Their missing network/product
+metadata is never inferred during ordinary reads. `import_legacy_candles` requires explicit
+identity, and derived imports additionally require the source interval. It copies matching
+rows without replacing existing qualified cache data. Fresh fetching is the other migration
+path. Tests cover every identity dimension and preservation of legacy rows in
+`tests/market/test_candle_cache.py`.
+
+## Linear perpetual pair discovery
+
+`PairMatcher` discovers trading linear perpetual instruments with the same base on different
+venues and the same network. Native contract multipliers may differ; inverse contracts are
+excluded. Matching does not imply equal native order quantities: the arbitrage module must
+compute a common base quantity representable by both instruments' native steps before
+submitting its execution request. This division is covered by the pair matcher and arbitrage
+sizing tests.

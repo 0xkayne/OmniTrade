@@ -2,7 +2,7 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-30
+updated: 2026-10-04
 applies_to: Binance Spot, USDⓈ-M Futures, COIN-M Futures, and the CCXT adapter
 ---
 
@@ -221,7 +221,7 @@ curl -fsS https://demo-api.binance.com/api/v3/exchangeInfo >/dev/null
 curl -fsS https://demo-fapi.binance.com/fapi/v1/exchangeInfo >/dev/null
 curl -fsS https://demo-dapi.binance.com/dapi/v1/exchangeInfo >/dev/null
 
-uv run --locked onefill arb testnet-smoke \
+uv run --locked omnitrade-arb spread testnet-smoke \
   --venues binance --symbol BTC --market perp --account --json
 ```
 

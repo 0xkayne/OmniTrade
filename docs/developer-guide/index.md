@@ -2,7 +2,7 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-30
+updated: 2026-10-04
 applies_to: src/, config/, tests/ and AI-assisted development
 ---
 
@@ -64,7 +64,7 @@ Executor 和 Reconciler。它们共同遵守[产品与领域约束](design/sys-p
 通过[持久化层](design/base-persistence-layer.md)记录 Intent、Leg、审计和策略数据。
 交易所层只负责外部 API 适配，持久化层只负责状态和数据保存，两者都不应重新定义领域概念。
 
-`src/strategy/` 是执行内核的**上游消费者**：它产生信号或构造 Intent，真实执行仍回到 Coordinator。
+四个 L3 模块独立负责套利、监控、日志和量化。`src/strategy/` 与 `src/arbitrage/` 的真实交易统一经过 Coordinator；监控、回测和日志直接使用公共 L1 组件。
 [策略框架](design/strat-framework.md)是所有策略共用的抽象与数据设施（含 K 线服务与多周期上下文），
 在此之上并列四个功能域：[资金费率套利](design/strat-funding-arb.md)、
 [价格监控](design/strat-price-watch.md)、[回测](design/strat-backtest.md)、

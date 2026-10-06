@@ -2,8 +2,8 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-30
-applies_to: onefill CLI users
+updated: 2026-10-04
+applies_to: Omnitrade CLI users
 ---
 
 # Quick Start
@@ -21,7 +21,7 @@ Get Omnitrade running in under 5 minutes.
 ```bash
 git clone https://github.com/0xkayne/OmniTrade.git
 cd OmniTrade
-uv sync --group dev
+uv sync --locked --extra dev --group docs
 ```
 
 ## 2. Configure credentials
@@ -84,7 +84,18 @@ Arcus 的旧 `address` / `wallet_address` 改名为 `master_wallet_address` 并�
     !!! note
         与 Hyperliquid 一样，主账户授权独立 API 密钥；Arcus 的 API Key 是 Ed25519 原始公钥，不是 EVM API 钱包地址。网页 API Key / API Signing Key 对应 `api_key` / `api_signing_key`；均为 32 字节十六进制值，`master_wallet_address` 是授权主钱包地址。Arcus 使用 Robinhood Chain Testnet（Chain ID `46630`）。API key 注册需要 EVM 钱包的 EIP-712 签名；新账户需要在 Arcus 测试网应用中执行 Testnet Deposit 后才有交易抵押金。
 
-## 3. (Optional) Review risk guardrails
+## 3. Shared runtime profile and risk guardrails
+
+```bash
+cp config/runtime.example.yaml config/runtime.yaml
+export OMNITRADE_CONFIG="$PWD/config/runtime.yaml"
+```
+
+Review the paths in the profile. An existing installation must point `database` to
+its existing ledger (`onefill.db` in older installations). New installations can
+choose `omnitrade.db`. Every application using the same accounts must share that
+profile and database. See [Configuration](../configuration/index.md).
+
 
 Edit `config/risk.yaml` to adjust:
 
@@ -103,7 +114,7 @@ Set any value to `null` to disable that check.
 ## 4. Preview your first order
 
 ```bash
-uv run onefill order --dry-run \
+uv run omnitrade-quant onefill order --dry-run \
   --base BTC --quote-preference USDT,USDC \
   --product spot --side buy --type market \
   --total-notional-usd 100 \
@@ -116,7 +127,7 @@ uv run onefill order --dry-run \
 ## 5. Execute
 
 ```bash
-uv run onefill order \
+uv run omnitrade-quant onefill order \
   --base BTC --quote-preference USDT,USDC \
   --product spot --side buy --type market \
   --total-notional-usd 1000 \
@@ -131,7 +142,7 @@ The `--yes` flag skips the interactive confirmation prompt.
 ## 6. Check the result
 
 ```bash
-uv run onefill query <intent-id>
+uv run omnitrade-quant onefill query <intent-id>
 ```
 
 ## 7. Per-leg overrides
@@ -139,7 +150,7 @@ uv run onefill query <intent-id>
 Each leg can override `side`, `product`, and `leverage` independently:
 
 ```bash
-uv run onefill order --dry-run \
+uv run omnitrade-quant onefill order --dry-run \
   --base BTC --quote-preference USDT,USDC \
   --product spot --side buy --type market \
   --total-notional-usd 500 \

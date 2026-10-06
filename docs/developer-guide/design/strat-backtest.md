@@ -2,132 +2,97 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-11
-applies_to: src/strategy/backtest/ and onefill backtest run
+updated: 2026-10-04
+applies_to: src/strategy/backtest/, src/strategy/base.py, src/market/candles.py, omnitrade-quant backtest run
 ---
 
-# 回测
+# 量化回测
 
-`onefill backtest run` 用与实盘 `watch run` **同一个信号引擎**（`PairBandStrategy` +
-`evaluate_band`）、**同一张 K 线表**（`watch_candles`）回放历史，因此回测出来的信号就是
-实盘会发出的告警。差异只在两处：回测不做 Telegram 推送，且成交价用下一根 bar 的开盘价
-而不是当时的市价。
+`omnitrade-quant backtest run` 是量化模块的历史模拟入口，与真实执行共用
+`Strategy.on_bar(bar, position)` 和 `PairBandStrategy`。策略读取实际模拟持仓生成信号，
+组合实际成交后才改变数量、平均成本与最近成交时间；产生信号本身不会开仓。
 
-整个回测不碰交易所账户、不发单、不写库（除了 `CandleService` 正常的 K 线增量填充）。
+回测使用 L1 的行情与持久化组件，不经过真实交易执行内核，不提交订单。与价格监控共用算法
+不代表三者必然产生相同信号：监控预览按信号价维护虚拟持仓，回测受下一根开盘价、滑点、费用
+和现金限制影响，真实执行则由 L2 返回的实际成交决定持仓。
 
 ## 组件与数据流
 
 <figure markdown="span">
-  <img src="../../../assets/strat-backtest.svg" alt="strat-backtest" width="100%">
+  <img src="../../../assets/strat-backtest.svg" alt="按时间驱动并向策略反馈模拟持仓的回测流程" width="100%">
 </figure>
 
-（图源码 `docs/assets/strat-backtest.dot`，重新生成：`scripts/render_diagrams.sh strat-backtest`）
+图源码为 `docs/assets/strat-backtest.dot`，重新生成入口为
+`scripts/render_diagrams.sh strat-backtest`。
 
-### 不负责什么
-
-| 不负责 | 归谁 |
+| 组件 | 职责 |
 |---|---|
-| 决定买卖方向与时点 | `PairBandStrategy` + `evaluate_band`（与实盘同一个） |
-| 推送告警 | `price_watch/` —— 回测不推 Telegram |
-| 真实成交 | 回测用下一根 bar 开盘价 + 滑点模拟，没有 venue 参与 |
-| K 线的获取与增量填充 | `CandleService`（回测只是它的读取方） |
-| 账户、余额、风控 | 回测不碰账户，也不走 `RiskValidator` |
+| `BacktestDataLoader` | 从共享行情组件加载各标的基础周期和粗周期数据 |
+| `BacktestEngine` | 合并全局时间线，安排下一根开盘成交，再评估当前 bar |
+| `Strategy` / `PairBandStrategy` | 读取 Bar 和 StrategyPosition，生成买卖建议 |
+| `Portfolio` | 维护共享现金、模拟成交、费用、持仓及净值 |
+| `compute_metrics` | 从实际模拟成交与净值曲线计算指标 |
 
-**「与实盘同一个信号引擎」是这份设计里最值钱的一条**：回测和 `watch run` 共用
-`PairBandStrategy` 与 `evaluate_band`，共用 `watch_candles`。如果它们各自实现一套信号逻辑，
-回测出来的结论就没有任何参考价值——而两套逻辑的差异不会报错，只会让回测结果与实盘行为悄悄分叉。
+CLI 先创建组合，再调用 `BacktestEngine.run(data, portfolio)`；返回的事件已经执行过，不能
+在 CLI 中再循环提交给组合。引擎的 `portfolio` 属性保存本次运行的组合结果。
 
-## 数据加载：`BacktestDataLoader`
+## 数据加载与缓存边界
 
-`src/strategy/backtest/data.py`。`load(watchlist)` 对每个标的返回
-`{"base": rows, "coarse": {iv: rows}, "derived": {iv: rows}}`：
+`BacktestDataLoader.load(watchlist)` 的结果以完整标的身份作为键，包含 `base`、`coarse`、
+`derived` 与供排序使用的 `instrument_key`。基础数据解析到具体 Instrument 后，粗周期和
+派生数据继续使用这个 Instrument，避免将不同交易场所或产品的数据合并成同一个序列。
+加载开始时固定截止时间，仅返回已经完成的基础 K 线；尚在形成的 K 线保留在缓存中待后续更新。
 
-- `base` — 基础周期序列，`CandleService.ensure_filled(item, since_days=days)`，
-  解析和增量填充逻辑与实盘完全一致（Hyperliquid → Binance，缺哪段补哪段）。
-- `coarse` — 每个 MTF 周期独立读回的历史序列（深度历史）。
-- `derived` — 由该标的自身基础序列聚合、缓存在 `derived_candles` 表的粗周期序列
-  （覆盖基础窗口）。两者最终由 `mtf.contexts` 合并，派生值优先。
+`src/market/candles.py` 的 `CandleService` 负责增量填充。`market_candles` 的身份包含
+network、venue、market_type、venue_symbol、interval；派生序列再包含 source_interval。
+现货与永续、主网与测试网以及不同基础周期派生出的粗周期数据因此互相隔离。
 
-标的解析不到（`resolvable=False`）的直接跳过，不进结果。基础序列都拿不到就没有回测的必要。
+历史 `watch_candles` 和 `derived_candles` 缺少完整身份，不会自动成为新缓存数据。它们保留在
+原表；需要重新拉取，或由操作者明确指定缺失的网络、产品和标的身份后导入。导入不覆盖已经
+存在的新缓存。回测不写真实交易状态，行情填充仍会更新上述缓存。
 
-## 信号引擎：`BacktestEngine`
+## 时间与成交顺序
 
-`src/strategy/backtest/engine.py`。
+`BacktestEngine` 为所有标的构造一个全局时间线，每个时间点执行以下顺序：
 
-`run(data)` 对所有标的各跑一次 `run_symbol`，再把事件按 `ts` 归并成一个全局时间序列
-返回。组合层是共享现金池，所以必须看到跨标的按时间排序的完整事件流。
+1. 对上一根 bar 已产生的待执行信号，按当前 bar 开盘价和不利方向滑点尝试成交。
+2. 相同时间的多个标的按完整标的身份稳定排序，依次使用共享现金；输入字典顺序不影响结果。
+3. 将实际模拟成交后的持仓数量、平均成本、最近成交时间组成 `StrategyPosition`。
+4. 将当前 bar 和持仓传给策略；新信号只安排到该标的下一根 bar 的开盘。
+5. 更新全部已观测价格并记录组合净值。
 
-`run_symbol(symbol, bundle)` 逐 bar 喂入：
+这样，现金不足而跳过的买入不会产生虚假持仓，后续策略仍然看到空仓；止盈门槛使用实际
+模拟买入成本，而非前一根信号价。先独立生成每个标的的全量信号、再合并给组合执行的方式
+无法反馈这些事实，因此不再作为回测流程。
 
-```python
-for i, c in enumerate(base):
-    bar = Bar(ts=c["ts"], open=..., high=..., low=..., close=..., context=bar_contexts[i])
-    sig = strat.on_bar(bar)
-    if sig is None or i + 1 >= len(base):
-        continue
-    nxt = base[i + 1]
-    fill = self._fill_price(nxt["open"] or nxt["close"], sig.direction)
-```
+### 无前视约束
 
-### 无未来函数（no-lookahead）
+- 当前收盘产生的信号只在下一根开盘尝试成交；最后一根没有下一根，信号不成交。
+- 决策时刻为当前 bar 开盘加配置的 `timeframe`；缺失 K 线不会把下一条数据的时间提前用于冷却判断。
+- 买入价乘 `1 + slippage_pct`，卖出价乘 `1 - slippage_pct`。
+- 窗口高点排除当前信号 bar；MTF 上下文只使用该时点已完成的粗周期 bar。
+- 每个标的输入时间必须严格递增，重复或逆序数据直接报错。
 
-这是回测唯一重要的不变量，分三处保证：
+MTF 的聚合、时点上下文属于 `src/market/mtf.py`；“下降趋势不买入”的策略规则由
+`src/strategy/mtf.py::make_buy_prefilter` 提供。数据计算与交易判断分开维护。
 
-1. **成交价用下一根 bar。** 第 `i` 根收盘产生信号，成交价取第 `i+1` 根的 `open`，
-   而不是第 `i` 根的 `close`——第 `i` 根的收盘价在那一刻是「最新价」，
-   但用它成交等于假设能在收盘瞬间精确成交。
-2. **最后一根 bar 的信号丢弃。** `i + 1 >= len(base)` 时没有下一根可成交，信号直接丢弃，
-   不能回退用当前 bar 收盘价成交。
-3. **滑点方向固定。** `_fill_price` 对买入乘 `(1 + slippage_pct)`、对卖出乘
-   `(1 - slippage_pct)`，两个方向都是对交易者不利的一侧。
+## 组合与指标
 
-策略侧的时点正确性由 `mtf.contexts` 保证（只用 `ts` 所在桶之前的粗 bar），
-见[策略框架](strat-framework.md)。
+组合按 `per_trade_usd` 固定金额买入；现金必须同时覆盖成本和手续费，否则跳过整笔买入。
+卖出时使用该模拟组合自己的全部持仓。费用影响现金，成交影响持仓，行情更新影响净值。
+`equity()` 为现金加当前价格下的持仓市值，净值曲线在成交及每个时间点更新。
 
-MTF 买入门同样生效：`strat.buy_prefilter = make_buy_prefilter(mtf_intervals[0], mtf_sma)`，
-主周期取 `mtf_intervals` 的第一个。`mtf_intervals` 为空时返回 `[{} ...]` 上下文且不拦截。
+`compute_metrics` 输出初始资金、期末净值、收益率、已实现盈亏、成交数、卖出数、胜率、
+盈亏比、平均盈亏和最大回撤。胜率等以卖出成交统计；无亏损且有盈利时盈亏比为 `inf`。
+买入费用计入平均持仓成本，卖出盈亏再扣卖出费用；两侧费用各计一次，完整平仓后的
+`realized_pnl` 与现金相对初始资金的变化一致。最大回撤以初始资金作为起始峰值，包含首次成交费用。
 
-## 组合：`Portfolio`
+## 入口、实现和验证
 
-`src/strategy/backtest/portfolio.py`。共享现金池模型，参数 `capital`、`per_trade_usd`、`fee_rate`。
+入口 `omnitrade-quant backtest run` 支持表格和 `--json` 输出，参数见
+[CLI Reference](../../user-guide/cli/index.md)。数据加载、引擎、组合和指标位于
+`src/strategy/backtest/`。
 
-`execute(event)` 按方向分派到 `_buy` / `_sell`，更新 `last_price[symbol]`，然后记一次净值：
-
-- `_buy`：买 `per_trade_usd / price` 的数量，成本加手续费。**现金不够就跳过这笔**
-  （而不是加杠杆或部分成交）。同一标的多笔买入按数量加权平均成本。
-- `_sell`：**卖该标的全部持仓**，`pnl = (price - avg_cost) * qty - fee`，计入 `realized_pnl`。
-  没有持仓的卖出被忽略——策略在回测里不会发出这样的信号，但事件流是共享的，
-  防御掉比假设它不会发生更安全。
-- `equity()` = 现金 + 所有持仓按 `last_price` 计的开仓市值。每笔成交后记一次净值点，
-  `equity_curve` 是 `(时间戳, 净值)` 序列。
-
-## 指标：`compute_metrics`
-
-`src/strategy/backtest/metrics.py`。返回：
-
-| 字段 | 含义 |
-|---|---|
-| `capital` / `final_equity` / `return_pct` | 初始资金、期末净值、总收益率 |
-| `realized_pnl` | 已实现盈亏合计 |
-| `num_trades` / `num_sells` | 成交笔数 / 其中卖出笔数 |
-| `win_rate_pct` | 盈利卖出占卖出笔数的比例 |
-| `profit_factor` | 总盈利 / 总亏损（无亏损且有盈利时为 `inf`） |
-| `avg_win` / `avg_loss` | 平均每笔盈利 / 亏损 |
-| `max_drawdown_pct` | 净值曲线的最大回撤 |
-
-胜率、盈亏比都只统计 `side == "sell"` 的成交——买入不产生已实现 pnl，
-把它算进分母会把胜率稀释掉。
-
-## CLI 输出
-
-`onefill backtest run` 默认渲染指标表加每笔成交记录；`--json` 输出指标对象加
-`trades` 数组。命令参数见 `docs/user-guide/cli/index.md`。
-
-## 模块位置
-
-| 文件 | 内容 |
-|---|---|
-| `src/strategy/backtest/data.py` | `BacktestDataLoader` |
-| `src/strategy/backtest/engine.py` | `BacktestEngine` |
-| `src/strategy/backtest/portfolio.py` | `Position`、`Portfolio` |
-| `src/strategy/backtest/metrics.py` | `compute_metrics` |
+验证位于 `tests/strategy/backtest/`：下一根开盘、末根丢弃、MTF 时点正确性、滑点、
+真实模拟成本反馈、现金不足无虚假持仓以及相同时间的稳定现金分配。
+共享行情与身份隔离测试位于 `tests/market/candles/` 和 `tests/market/test_candle_cache.py`。

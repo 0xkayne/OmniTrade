@@ -2,216 +2,170 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-30
-applies_to: src/cli, src/strategy, src/arbitrage, src/coordinator, src/market, src/exchange, src/persistence
+updated: 2026-10-04
+applies_to: Omnitrade CLI entries, src/cli, src/strategy, src/arbitrage, src/price_watch, src/trade_log, src/coordinator, src/market, src/exchange, src/persistence
 ---
 
-# 系统架构与工作流（全系统视角）
+# Omnitrade 系统架构
 
-> 本文件按**当前代码库**绘制（2026-09），覆盖 Omnitrade 全链路：执行内核、资金费率套利、
-> 价格监控、回测、交易日志与底层市场/交易所/持久化。
-> 本文件是当前系统架构的唯一正文；组件细节分别在本目录的各专题页面中说明。
+本文记录当前四功能架构与公共执行契约。产品名称为 **Omnitrade**；**oneFill** 仅指量化模块中的手工执行功能。
 
----
+## 1. 产品与功能边界
 
-## 1. 一句话总览
+| 独立启动入口 | L3 模块 | 职责 |
+|---|---|---|
+| `omnitrade-arb` | `src/arbitrage/` | `funding` 资金费率套利、`spread` 跨所价差套利 |
+| `omnitrade-watch` | `src/price_watch/` | 价格监控、Telegram 通知、订阅与交互 |
+| `omnitrade-journal` | `src/trade_log/` | 人工交易日志的录入、查询和导出 |
+| `omnitrade-quant` | `src/strategy/` | 策略执行、回测及 oneFill 手工执行 |
 
-Omnitrade 是一个**多交易场所有序执行引擎**，随开发演进已扩展为一个「执行 + 策略」的复合系统：
+旧 `onefill` 程序不再安装。四个入口对应独立业务职责；量化执行和回测不是两个 L3 模块。
+套利同时容纳资金费率和价差两类业务。交易日志不自动把执行审计复制为人工记录。
 
-- **执行内核（产品核心）**：一次 CLI 指令 → 跨多个交易所在毫秒级同时下单 → 保证协调终局
-  （全部成交 / 开仓失败恢复基线 / 平仓失败或恢复失败进入 `ROLLED_BACK_FAILED` 阻断后续）。
-- **策略层（后加）**：在「是否交易、交易多少」这个执行内核之上，叠加了三套消费执行内核的下游：
-    - 资金费率套利（`onefill arb`）——扫描跨所 perp 费率/溢价差，自动开对冲仓、价差收敛自动平仓；
-    - 价格监控（`onefill watch`）——拉取 K 线、跑 pair-band 轮动信号、Telegram 推送告警；
-    - 回测（`onefill backtest`）——用与实盘相同的信号引擎 + 相同 K 线数据回放历史，评估策略。
-- **独立套利领域（`src/arbitrage/`）**：负责跨所永续配对、深度 VWAP、机会级风控、双腿执行、测试网 canary 和重启恢复；它直接使用市场与交易所契约，不复用协调器的 `Reconciler`。
-- 底层共享：市场抽象（Asset/Instrument/Quote）、交易所适配器（CCXT/native）、SQLite + JSONL 持久化。
+## 2. CLI 与应用装配
 
-> 当前 CLI 有 13 个顶层命令、22 个叶子操作。判断以本文件与源码为准。
+- 套利入口包含 `funding` 和 `spread` 两个业务命令组；`spread recover` 只读列出遗留阻塞周期。
+- 监控入口包含 `run`、`backfill`、`migrate-candles`。
+- 日志入口包含 `record`、`list`、`export`。
+- 量化入口包含 `run`、`backtest run`、`onefill`；oneFill 子功能保留下单、查询、撤单、
+  恢复、人工解除阻断、市场查询及诊断能力。执行管理可查看套利产生的记录。
 
----
+CLI 只解析参数、装配依赖和展示结果，业务决策归 L3。四个入口共享 `cli/common.py` 的
+全局选项与输出约定；JSON 和终端均区分计划值、零成交和未知事实。共享运行配置通过 `--config` 或
+`OMNITRADE_CONFIG` 指定，统一交易所配置、账本、审计、风险及监控列表路径。路径相对配置
+文件解析，不绑定开发者机器。四个入口使用同一账户集合时必须绑定同一个账本。
 
-## 2. 系统架构图
+已有 `onefill.db` 必须显式配置，不能因为启用新程序名而创建空账本、丢失旧阻断状态。
+连接与存储由装配持有，生命周期明确且只关闭一次。公共执行内核采用进程内调用，不要求 RPC。
 
-<figure markdown="span">
-  <img src="../../../assets/sys-architecture.svg" alt="sys-architecture" width="100%">
-</figure>
+## 3. 分层与依赖
 
-（图源码 `docs/assets/sys-architecture.dot`，重新生成：`scripts/render_diagrams.sh sys-architecture`）
+| 层级 | 职责与边界 |
+|---|---|
+| L4 `cli` | 四个入口与配置/资源装配 |
+| L3 `arbitrage`、`price_watch`、`trade_log`、`strategy` | 各自业务判断、流程与运行状态 |
+| L2 `coordinator` | 公共执行计划、订单生命周期、执行保护、库存归属及恢复 |
+| L1 `market`、`persistence` | 市场与行情组件；只读写行的持久化组件 |
+| L0 `exchange` | 唯一与交易场所通信的适配器 |
+| 横向 `observability` | 指标、日志与审计观测 |
 
-**图的源码是 `docs/assets/sys-architecture.dot`，不是这张 SVG。** 改图改 `.dot`、再跑
-`scripts/render_diagrams.sh sys-architecture` 重新生成；手工编辑 `.svg` 会在下次生成时被覆盖。
-`.dot` 与 `.svg` 都入库，所以图既能随代码一起 diff，又是可重新产出的生成物——此前那份
-`docs/assets/architecture.*` 正是在目录重构后立刻过期，而且没有生成脚本，无法重新产出。
-`./scripts/verify.sh diagrams` 会检查两者是否一致。
+真实订单发送、确认、撤单和恢复统一经过 L2，不能通过给 L3 注入原始适配器绕开该边界。
+价格监控、日志和回测可直接使用 L1，不要求经过交易执行内核。
 
-层的职责见 §3，落盘映射见 §4，依赖方向的正式规则见
-[代码目录结构规范](../standards/directory-structure.md) §3。
+L3 模块不直接导入彼此内部实现。监控通过结构型接口接收量化的 `create_signal_preview`
+工厂及 `TradeLogService`，由装配注入。Telegram `/log` 保留私聊与发送者权限检查；实际
+日志业务由日志服务负责。监控不能由此获得交易权限。
 
----
+`Bar`、K 线取数、时间聚合与已完成粗周期上下文归 L1。`Strategy`、`Signal`、交易规则、
+算法注册及买入过滤属于量化模块，不因监控复用而下沉到 L1。
 
-## 3. 分层说明
+## 4. 业务流程
 
-| 层 | 目录 | 职责 | 有无副作用 |
-|---|---|---|---|
-| 前端 | `src/cli/` | 参数解析、rich/JSON 渲染、`bootstrap` 装配、`agent_api` 程序化入口 | 无（仅装配） |
-| 策略 | `src/strategy/` | 决定交易方向（信号），并消费执行内核 | `arb run`/`watch run` 会发单 |
-| 套利执行 | `src/arbitrage/` | 跨所配对、机会评估、双腿执行、测试网门控与恢复 | 测试网 canary 会发单 |
-| 执行内核 | `src/coordinator/` | Plan→Validate→Risk→Execute→Reconcile 五段流水线 | Executor/Reconciler 会发单 |
-| 市场 | `src/market/` | 统一 venue/quote/product 差异，填盘估算 | 无（纯读） |
-| 交易所 | `src/exchange/` | 统一 `BaseExchange` 端口、CCXT/native 协议适配、连网鉴权 | 网络 I/O |
-| 持久化 | `src/persistence/` | SQLite 状态 + JSONL 审计 | 写库 |
-| 可观测性 | `src/observability/` | 指标发射（默认 no-op） | 无 |
+### 4.1 套利
 
-**为什么需要市场层**：同一个「BTC」对应几十种 `Instrument`（spot/perp、USDT/USDC/USD、Binance/Hyperliquid），
-价格、深度、费率、funding 各不相同。任何上层都必须把它们当作不同市场。跳过该抽象就会「跟自己对手交易」。
+L3 获取行情、判断机会并计算交易目标，向 L2 提交明确的多腿请求，再依据执行事实推进业务
+周期。自动套利限跨所同标的线性永续；资金费率套利按两边合约乘数和数量步长求不超过预算
+的最大共同基础数量。价差扫描支持线性乘数换算，但价差执行仍限单位乘数合约。无法匹配或
+低于最小交易量时拒绝，不悄悄保留未对冲残差。
 
----
+资金费率套利的持仓只由实际执行结果建立；拒绝、预演、开仓补偿不表示开仓成功。平仓明确
+传入关闭语义及实际拥有数量。价差套利使用相同的 L2 完成与补偿规则，不另建补齐执行器。
+价差执行继续保留测试网确认与限额门控，不扩大到主网。
 
-## 4. 数据落盘映射
+### 4.2 监控与日志
 
-| 表 | 写入者 | 读取者 | 关键字段 |
-|---|---|---|---|
-| `intents` | Orchestrator.submit | `query`/`list-intents`/`recover`/`is_blocked` | status, raw_intent_json |
-| `legs` | Executor(下单前)/Reconciler | `query`, exposure/pnl | venue, status, order_id, filled_amount, compensation_* |
-| `orders` | LegOrderManager | query/recover | client_order_id, purpose, request_json, snapshot_json, status |
-| `audit_events` | 每次 append_event | 审计/重建 | event_type, payload_json |
-| `instruments` | InstrumentRegistry.load_all→save | Planner, `instruments` 命令, `_precheck` | TTL 24h |
-| `funding_rate_snapshots` | arb scan/monitor | `arb history` | funding_rate, next_funding_time |
-| `hedged_positions` | AutoArbRunner | `arb positions` | venue_long/short, intent_open |
-| `watch_candles` | CandleService | watch tick, backtest 数据源 | (asset,venue,interval,ts) |
-| `derived_candles` | mtf.ensure_derived | MTF 上下文 | 粗周期聚合 OHLCV |
-| `trades` | `trades record` + Telegram `/log` | `trades list/export` | pnl 自动匹配 |
-| `telegram_subscribers` | `/subscribe`/`/unsubscribe` | `_refresh_chat_ids` | chat_id |
+监控使用公共行情组件，独立维持用于通知的虚拟信号状态。该状态与实盘账户隔离。Telegram
+通知、订阅管理和 `/log` 属于监控交互；日志模型、校验、保存及导出属于日志模块。
 
----
+### 4.3 量化执行与回测
 
-## 5. 核心工作流
+首期执行现有 `pair_band`，只支持现货做多：按配置固定金额买入，卖出自己的策略库存。
+运行配置明确稳定 `task_id`、交易标的和预算。默认预演；真实交易须显式 `--execute`，主网
+还须显式选择 `--network mainnet`。预演不占真实持仓归属，也不推进真实任务的 K 线位置。
 
-### 5.1 启动装配（bootstrap）
+策略契约为 `on_bar(bar, position) -> Signal | None`：策略维护计算状态，持仓数量、平均
+成本及有效成交时间来自真实或模拟执行。拒单、零成交及完整补偿不能产生假持仓。
 
-`src/cli/bootstrap.py` 是每个命令的公共「组装工厂」，注入式 DI（测试用 `_exchanges`/`_store`/`_telegram`）：
+实盘只处理新的已完成 K 线，每根最多一个交易决定；执行身份可根据任务、标的和 K 线稳定
+重建。启动先核对未完成执行和自己的持仓，再预热窗口；预热不下单。未知状态暂停交易。
 
-1. 通过 `src/cli/config.py::load_exchange_configuration()` 读取交易所配置，按显式网络覆盖 → 各 venue `default_network` → `testnet` 解析网络，并从配置同目录的 `secrets.<network>.yaml` 选择凭据；校验文件 `network` 标记后返回配置与凭据字典（交易所已注入则跳过）。不向另一网络或旧文件回退。
-2. `ExchangeFactory.initialize_exchanges()` → 按配置为每个 `enabled:true` 的交易所创建 CCXT 或 native adapter → `connect()`。
-3. `PersistenceStore(sqlite, jsonl)` → `initialize()`（迁移 + 建表 + WAL + busy_timeout）。
-4. `InstrumentRegistry.load_all(exchanges, store)` → 缓存命中则读 `instruments` 表，否则逐所 `list_markets()` 抓取并写回缓存。
-5. 可选：CCXT venue 使用 `OrderbookCache`（ccxt.pro WS 订单簿）；native venue 可由自身 adapter 提供行情流 → `QuoteFetcher(exchanges, cache)`。
-6. 可选：`RiskValidator(store, risk.yaml)`。
-7. 组装 `Orchestrator`。
+回测按全局时间推进：先以本根开盘处理前一信号的模拟成交，再计算本根完成后的信号。
+同时间按完整标的键排序处理共享现金竞争。资金不足、费用与滑点均反馈到策略持仓；末根
+信号无下一根成交机会。实盘和回测共享算法，不共享真实交易执行路径。
 
-监控入口独立读取公共 `secrets.yaml` 中的 Telegram 凭据，可用
-`common_secrets_config_path` 指定路径；默认与交易所配置同目录。普通命令、Python API、
-套利扫描和回测复用网络加载器，测试网 smoke/canary 显式固定为 `NetworkType.TESTNET`。
+## 5. 公共 L2 执行契约
 
-### 5.2 `onefill order` —— 协调执行（核心）
+### 5.1 请求与结果
 
-`src/cli/main.py:order` → `src/coordinator/orchestrator.py:submit`：
+保留 `Intent` 名称，v2 通过 `Intent.from_legs()` 接收 `IntentLeg` 列表、稳定 `owner`/
+`task_id`、运行关联及保护参数。每腿明确 `Instrument`、方向、开平仓、杠杆及价格约束；
+美元金额与精确原生数量二选一。规划完成后，以持久化的原生数量执行和恢复。
 
-| 步骤 | 阶段 | 副作用 | 说明 |
-|---|---|---|---|
-| 0 | CLI 参数解析 | 无 | `parse_split`（`venue=ratio[:side[:product[:leverage]]]`）、`parse_quote_preference` → 构建 `Intent`（校验 split 求和=1、spot 杠杆=1 等） |
-| 0.5 | 缓存预检 | 无 | 对每个 split venue 查 `instruments` 缓存，缺失时仅警告不阻断（Validator 才是硬门） |
-| 1 | 阻断门 | 无 | `count_intents_with_status(BLOCKING_STATE) > 0` → 直接 REJECT |
-| 2 | 落盘 PENDING | 写库 | `create_intent(intent, status=PENDING)` |
-| 3 | **Planner** | 无 | 每 venue：`registry.find_one(base,venue,product,quote_preference)` → `quote_fetcher.fetch_many`（WS 缓存→REST 兜底；perp 补 funding/统计字段）→ notional=total×ratio、`round_qty`、`quote.estimate_fill`（走盘口算均价/滑点/是否吃满深度）→ 预估 fee → 阈值检查（滑点/费用/funding）。被拒 venue 记入 `rejected_venues`。产出 `Plan`(legs + aggregate + is_acceptable) |
-| 3.5 | DRY_RUN | 写库 | 返回规划、验证和风险检查结果，不发单，保存 DRY_RUN 终态 |
-| 4 | 计划不合格 | 写库 | `!is_acceptable` → REJECT |
-| 5 | **Validator** | 无 | 每腿并发：`listing_status==trading`、que 存在、qty≥min_qty、余额充足（spot 需 notional；perp 需 notional/leverage 的 free margin，且 `set_leverage`≤max_leverage） |
-| 6 | 落盘 VALIDATED | 写库 | 校验通过 |
-| 6.5 | **RiskValidator** | 无 | 读 `risk.yaml`：单笔最大名义、当日累计亏损(`get_daily_pnl`)、单所敞口(`get_venue_exposure`)、速率限制。失败 → REJECT |
-| 7 | **Executor** | 写库+发单 | 全腿能力和报价预检；先落 Leg/上下文/OrderRow，再按固定保护价发限价单；腿间并发、腿内顺序拆单；WS/REST 确认实际成交 |
-| 8 | **Reconciler** | 写库+发单 | 开仓每腿先撤单并确认原生累计成交，再恢复发送前基线；平仓失败不重开仓并直接阻断；无法证明恢复则 ROLLED_BACK_FAILED |
+首期支持单腿和跨所同标的多腿，每所最多一腿，不支持多标的或混合开平仓。腿身份独立于
+venue；该表达能力不意味着自动开放尚未验证的组合。手工 oneFill 保留已支持的反向合约能力。
 
-**状态机**（`state_machine.py`）：
+`IntentResult` 与 `IntentLegResult` 统一提交、幂等返回、查询和恢复所需的执行事实：实际
+数量和单位、费用完整性、订单标识、补偿、剩余量、未知及阻断状态。旧请求 JSON 和程序化
+字典入口保留兼容解码，仍进入公共执行链路。
 
-```
-PENDING → VALIDATED → EXECUTING ─┬─→ ALL_FILLED            (成功)
-   │          │                  │
-   │          └─→ REJECTED       ├─→ PARTIAL_FILLED → ROLLING_BACK ─┬─→ ROLLED_BACK   (已补偿)
-   │                             │                                  │
-   │                             └─→ (EXECUTE_TIMEOUT)              └─→ ROLLED_BACK_FAILED
-   │                                                                     │ (NEEDS_MANUAL, 阻断)
-   └─→ REJECTED                                                          └─→ RESOLVED_MANUAL (ack)
-```
+### 5.2 完成与失败
 
-终态：`ALL_FILLED` / `DRY_RUN` / `REJECTED` / `ROLLED_BACK` / `ROLLED_BACK_FAILED` / `RESOLVED_MANUAL`。
-重复提交、未完成 Intent 阻断、数据库执行锁与中断恢复见[交易执行可靠性](base-execution-reliability.md)。
-CLI 退出码：0=全成，1=一般错误，2=拒绝，3=已回滚，4=需人工。
+沿用先持久化后发送、稳定订单标识、未知先确认、固定价格保护与真实成交归集。多腿要求
+完整达到目标；开仓不完整时补偿回发送前基线。平仓保留已减少部分，不反向重新开仓，无法
+完成或确认时阻断。跨交易所补偿不等于不可分割的原子事务。
 
-**硬规则**：每次 `create_order` 前必须先有持久化的 leg 行（Executor 强制），这是「下了单却没记录」的主防线。
+### 5.3 共享账本与归属
 
-### 5.3 `onefill arb` —— 资金费率套利
+多个程序可同时运行，真实交易在共享账本上串行执行。整库阻断继续生效；频率计数持久化，
+不能由重启或创建新实例重置；预演和风险拒绝不消耗真实执行配额。执行和业务恢复分别由 L2、L3 负责。
+同一连接的读写串行化，库存、成本、成交损益、结果与终态在一个事务中发布；多个入口同时
+启动时也串行执行 schema 检查与迁移。
 
-理论见 `strat-funding-arb.md`（收益 = 溢价收敛 + funding 收取 − 费用 − 滑点；溢价是先导指标）。
+业务身份跨重启稳定，`run_id` 仅关联一次启动。账户、产品及可交易持仓范围在持有期间只归
+一个业务；现货的不同报价交易对共享基础币库存，不能借 symbol 差异绕过独占。既有外部
+持仓不会被策略自动认领。实际成交、库存和成本归 L2，套利周期与策略任务归 L3。
 
-- **scan（一次性）**：`PairMatcher.find_pairs`（同 base、均为 perp、`trading`，跨所两两组合）→ `FundingRateCache.refresh`（各所 `fetch_market_statistics`/funding）→ `FundingRateComparator.compare_all`（溢价模型算 `is_profitable`、`signal`）→ 写 `funding_rate_snapshots` → 返回 spreads。
-- **run（daemon）**：`AutoArbRunner` 死循环：`scan_once` → 已有仓检查（价差不 profitable / 对不再可交易 → `_close_position`）→ 新开仓（构建 Intent：a 所 long、b 所 short，含 `LegConfig` 覆盖，经 `Orchestrator.submit`）→ 记 `hedged_positions`。`--dry-run` 只记录不发单。
-- **positions / history**：读 `hedged_positions` / `funding_rate_snapshots`。
+### 5.4 现货减仓与 dust
 
-```
-PairMatcher ──→ FundingRateCache ──→ Comparator(scans/decides) ──→ AutoArbRunner(loop)
-                                                                │
-                                           ┌────────────────────┴─────────────┐
-                                           │ 开仓 Intent (a long / b short)   │
-                                           ▼                                ▼
-                                     Orchestrator.submit        HedgedPositionManager
-                                                                (hedged_positions 表)
-```
+现货关闭只允许卖自己的库存。执行前读取新鲜的总额/可用余额并保存基线，卖出不超过归属
+数量与可用数量；现货不发送合约 `reduceOnly`。基础币手续费扣减库存，成本、已实现盈亏与
+独立手续费统计保证费用只计算一次。未知费用不作为零费用。
 
-### 5.4 `onefill watch` —— 价格监控 + Telegram 告警
-
-- **run（daemon）/ backfill（一次性）** 共用 `backfill()` 播种逻辑；`run` 额外跑 tick 循环 + 告警。
-- 数据链路：`CandleService.ensure_filled`（按 `DEFAULT_VENUES=["hyperliquid","binance"]` 依次解析，失败落到下一所；增量 gap-fill；第一个周期按 history_days 深种，之后只补尾部）→ 写 `watch_candles` → 从库读回窗口。
-- 信号：`window_extremes` + `latest_close` → 构造 MTF 上下文（`mtf.contexts` 读 `derived_candles` 粗周期，算 `coarse_trend`）→ 逐标的 `PairBandStrategy.on_bar`（跌 `--buy-drop-pct` 自窗口高→BUY 并记买入价；涨 `--sell-rise-pct` 高过买入价→SELL；MTF buy_prefilter 在下行趋势挡买入）→ 有信号出 `Signal` → `_deliver` Telegram。
-- 心跳：每 `--heartbeat`（默认 4h）发存活消息。
-- Telegram 命令（后台轮询 `getUpdates`，仅 whitelist master 可发）：
-  - `/subscribe`/`/start`、`/unsubscribe`/`/stop` → 增删 `telegram_subscribers`；
-  - `/status` → 计数；
-  - `/log <symbol> <buy|sell> <qty> <price> [venue][tag][fee][strategy][reason]`（仅私聊）→ 写 `trades` 表，**sell 自动配对最近未匹配 buy 并算 pnl**。
-
-### 5.5 `onefill backtest run`
-
-与实盘 `watch run` 共享 `evaluate_band` 信号引擎 + 同一条 `watch_candles` 数据，故回测信号 = 实盘告警。
-
-`build_backtest` → `CandleService` + `BacktestDataLoader`（拉 N 天 + MTF 粗周期）→ `BacktestEngine.run`（逐标的实例化策略；**无未来函数**：bar i 收盘出信号 → 以 bar i+1 开盘价 + 滑点成交；最后一 bar 丢弃）→ `Portfolio.execute`（共享现金池，每买 `per_trade_usd`，卖整仓、扣费，实时 mark-to-market）→ `compute_metrics`。`--json` 输出指标 + 每笔记录。
-
-### 5.6 `onefill trades` —— 手工交易台账
-
-独立于 Omnitrade 订单（不自动推导）：`record` 记录一笔，`list`/`export` 读取导出；`tag` 与 watchlist 类别对应，`strategy`/`reason` 自由填。同表由 Telegram `/log` 写入。
-
----
+正常现货退出后，若订单均终结、事实完整、账户核对及保护均通过，且唯一残余低于交易所
+最小可交易门槛，结果为非阻断的 `RESIDUAL_DUST`。dust 独立记账、保留原业务归属，不能
+记为零或伪造卖出成交，也不自动计入后续策略持仓。原任务可以继续，其他任务不能接管。
+未知订单、漂移、价格违规、开仓补偿残余及永续残余仍遵守原有阻断规则。
 
 ## 6. 关键不变量
 
-1. **先落腿行、后发单**：任何 `create_order` 前必有持久化 leg 行（Executor 强制）。
-2. **`NEEDS_MANUAL` 阻断后续**：不提供「自动从 NEEDS_MANUAL 恢复」路径，只能 `onefill ack` 升级人工确认。
-3. **逐腿 product/side/leverage 覆盖 Intent 默认值**：spot 腿杠杆必须=1（`Intent.__post_init__` 校验）。
-4. **只有市场层知道 venue 原生符号**：上层一律用 `Instrument`，CLI 只用 `--base`/`--quote-preference`。
-5. **Planner/Validator 无副作用**：Executor/Reconciler 有副作用（测试正依赖此属性）。
+1. 产品名称为 Omnitrade，oneFill 仅指量化模块中的手工执行功能。
+2. 四个 L3 独立负责业务；量化执行和回测属于同一个模块。
+3. 真实订单动作经过 L2；非交易流程可以直接使用 L1。
+4. 先持久化再发送，未知订单不得盲目重发，历史订单身份不能在迁移时重新生成。
+5. 开仓补偿恢复基线，平仓失败不得反向开仓；人工阻断不自动解除。
+6. 未知数量、费用及敞口保持未知，业务状态依据执行事实推进。
+7. 预演、通知虚拟持仓和实际交易状态隔离。
 
-这五条是系统的全部关键不变量，逐条的动机与落点在上述各层文档里。
+保护细节见[交易执行可靠性](base-execution-reliability.md)及[状态机](base-state-machine.md)。
 
----
+## 7. 历史数据与行情身份
 
-## 7. 维护边界
+数据库采用增量迁移，保留旧请求、执行腿、订单、成交及套利周期。旧未完成或
+`MANUAL_REVIEW` 状态参与统一阻断。缺少执行事实时要求人工处理，不伪造上下文。
+没有腿和订单的旧 `PENDING` 也由显式恢复流程核对，不在迁移时悄悄清除。
 
-本文件只描述当前源码中已经存在的模块和流程。新增模块、状态或命令时，必须同时更新源码、测试、[产品与领域约束](sys-product-requirements.md)和本文件；旧流程不再适用时直接删除旧描述，不在正文中保留并列版本。
+公共 K 线按网络、venue、产品、原生 symbol、周期保存，派生数据另含来源周期。量化使用
+实际交易标的的行情，不沿用监控的跨市场回退。旧缓存缺少身份时保留原表；通过显式映射
+导入或重新获取，不能猜测为现货或某个网络。迁移不删除原始行情。
 
----
+## 8. 验证与架构图
 
-## 8. 常用命令速查
+架构测试同时检查依赖边与 L3 的原始订单调用。行为测试覆盖跨进程互斥、所有权冲突、
+幂等与恢复、部分成交与补偿、现货费用/dust、量化重启与预演隔离、回测现金反馈及行情隔离。
+默认验收只运行离线测试，真实测试网订单验证必须单独显式启用。
 
-```bash
-uv run onefill order --dry-run --base BTC --product spot --side buy --type market \
-  --total-notional-usd 1000 --split binance=0.5,hyperliquid=0.5 --network testnet
-uv run onefill query <intent-id> && uv run onefill list-intents --status ROLLED_BACK_FAILED
-uv run onefill recover && uv run onefill ack <intent-id>
-uv run onefill instruments --base BTC --refresh
-uv run onefill arb scan --base BTC && uv run onefill arb run --interval 60 --dry-run
-uv run onefill watch backfill --network mainnet
-uv run onefill watch run --network mainnet
-uv run onefill backtest run --network mainnet --symbols BTC,ETH,SOL --days 30
-uv run onefill trades record --symbol BTC --side buy --qty 0.01 --price 60000 --tag leader
-uv run pytest -m "not network"
-```
+![Omnitrade 系统架构](../../assets/sys-architecture.svg)
+
+图源为 `docs/assets/sys-architecture.dot`，通过 `scripts/render_diagrams.sh sys-architecture`
+生成 SVG。当前命令见 [CLI Reference](../../user-guide/cli/index.md)，功能状态见
+[当前状态](../reference/current-status.md)。

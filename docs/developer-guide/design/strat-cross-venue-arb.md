@@ -1,145 +1,128 @@
 ---
-status: design
+status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-29
-applies_to: cross-venue price arbitrage and src/arbitrage/
+updated: 2026-10-04
+applies_to: src/arbitrage/spread/, src/coordinator/, omnitrade-arb spread
 ---
 
 # 跨交易所价差套利
 
-本文定义 Arcus 与 Hyperliquid、Binance 之间的真实跨市场套利设计。套利成交必须产生真实的风险转移；交易量不是策略目标，也不能通过自成交或关联账户对敲制造成交量。
+价差套利在 L3 决定交易对、方向、目标数量和退出时机，真实订单统一交给 L2 执行内核。
+它与资金费率套利共同属于 `omnitrade-arb`，通过 `spread` 子命令组织。
 
-## 范围和边界
+当前保留离线模拟、只读测试网检查和单周期测试网 Canary。真实执行仅支持 Arcus、Hyperliquid、
+Binance 中不同交易所的线性单位永续，主网在业务执行边界明确拒绝。
+反向合约、现货与永续混合对冲及不同基础资产组合不进入这条自动执行路径。
 
-首期只支持同一基础资产的线性永续合约对冲。每个周期在一个交易所建立多头、另一个交易所建立等 delta 的空头，价差收敛或风险条件触发时同时平仓。现货-永续、反向合约、期权和跨结算币种对冲需要单独的估值和保证金模型，首期拒绝。
+## 机会与模块边界
 
-交易所适配器只负责协议、签名、订单和行情转换，套利决策放在独立的策略域。Arcus native adapter 不应包含套利规则。
+机会计算使用目标数量对应的盘口深度 VWAP，扣除费用、滑点、资金费和延迟预留。
+报价过期、深度不足或机会级风控不通过时不提交执行请求。业务计算位于
+`src/arbitrage/spread/` 的扫描、盈利模型和风险模块。
 
-## 净价差模型
+扫描配置的数量单位是基础资产。读取线性合约盘口前转换为各交易所的原生数量，费用和
+名义金额按 Instrument 的数量单位与合约乘数计算；机会风控取两腿较大的名义金额。
+这使不同乘数的线性合约可正确比较，但不扩大当前真实执行的单位合约范围。
+报价必须属于指定网络及合约，不能以同交易所的其他合约报价替代。
 
-信号必须基于目标数量的盘口深度 VWAP，而不是中间价：
-
-```text
-gross_edge = sell_vwap - buy_vwap
-net_edge = gross_edge
-            - maker/taker fees
-            - estimated slippage
-            - funding cost
-            - latency reserve
-            - transfer and margin costs
+```mermaid
+flowchart TB
+    CLI[omnitrade-arb spread] --> APP[L3 扫描 / 周期 / Canary]
+    APP --> MARKET[L1 行情与市场对象]
+    APP -->|Intent.from_legs| L2[L2 Orchestrator]
+    L2 -->|执行结果与所有权数量| APP
+    L2 --> ADAPTER[L0 交易所适配器]
+    L2 --> AUDIT[公共订单 / 成交 / 持仓账本]
+    APP --> CYCLE[套利周期与执行引用]
 ```
 
-只有在 `net_edge_bps >= min_net_edge_bps`、报价未过期、盘口深度足够且两边保证金通过检查时才允许开仓。数量以基础资产 delta 统一，必须考虑合约乘数、最小数量、价格精度和舍入损失。
+`HedgedExecutor` 现在负责周期到公共交易请求的转换及结果映射。它要求注入共享的
+`Orchestrator`；不会直接发送、撤销或确认交易所订单。其名称保留业务接口含义，
+订单生命周期由 L2 的 `Executor`、`LegOrderManager` 和 `Reconciler` 负责。
 
-## 模块边界
+过去在 L3 内补齐成交不足一腿的机制已移除。继续维护两套发送、确认和恢复逻辑会使风控、
+所有权和阻断互相隔离，因此采用同一可靠执行路径。读行情与账户基线仍由注入的只读接口提供。
 
-建议实现目录如下：
+## 请求、结果与周期
 
-```text
-src/arbitrage/
-├── config.py          # YAML 映射的类型化配置契约
-├── models.py          # ArbPair、QuoteSnapshot、Opportunity、ArbCycle、ArbFill
-├── symbol_map.py      # venue symbol、乘数、精度和 hedge ratio
-├── market_scanner.py  # L2 盘口、标记价和 funding 数据
-├── opportunity.py    # 深度 VWAP、费用和净价差
-├── risk.py            # 裸露、保证金、频率和熔断规则
-├── executor.py        # 离线安全的双腿开仓、对冲和平仓协调器
-├── canary.py          # 确认串保护的单周期测试网开仓后平仓
-├── lifecycle.py       # 周期状态、净敞口和 PnL
-└── recovery.py        # 重启后的订单查询、敞口重建和恢复决策
-```
+每个周期使用稳定的 `task_id=cycle_id` 和 `owner="arbitrage.spread"`。
+开仓、关闭分别关联确定的 `cycle_id:open`、`cycle_id:close` Intent，L2 再生成稳定订单身份。
+每条腿明确 Instrument、数量、方向、开平仓语义和独立的限价。
 
-策略层可以复用 `ExchangeFactory`、`BaseExchange`、`OrderRequest`、`OrderSnapshot` 和持久化设施。第三阶段在保留离线模拟的同时增加 Arcus 原生 WS 成交回报、测试网执行门控和重启恢复；第四阶段增加受保护的单周期 Canary。真实下单仍必须显式选择 `testnet`，主网在执行器边界拒绝。执行器使用 `a:open:0`、`a:hedge:0`、`a:close:0` 这类稳定腿身份，避免恢复或平仓时复用开仓 client ID。
+| 场景 | L2 行为 | 周期行为 |
+|---|---|---|
+| 两腿完整开仓 | 返回 `ALL_FILLED`，保存所有权与实际数量 | 进入 `OPEN` |
+| 开仓不完整，补偿成功 | 返回 `ROLLED_BACK`，恢复执行前基线 | 周期以 `CLOSED` 结束，报告仍保留 `ROLLED_BACK` |
+| 开仓预检拒绝或预演 | 无真实开仓 | 不登记 `OPEN` |
+| 未知订单或补偿未完成 | 保留执行身份和公共阻断 | 进入 `RECOVERY` |
+| 两腿完整关闭 | 返回 `ALL_FILLED`，所有权数量归零 | 进入 `CLOSED`；Canary 另做账户核对 |
+| 部分关闭或关闭结果未知 | 保留已减少的持仓，禁止反向开仓补回 | 进入 `RECOVERY` |
 
-## 周期状态机
+关闭请求读取 L2 所有权账本中的实际原生数量，不重新按初始美元金额或旧周期目标估算。
+相同周期的重复开仓调用要求先恢复，不能再次发送原单。历史的 `PARTIAL_OPEN`、`HEDGING`、
+`UNHEDGED` 等周期状态保留用于读取旧数据，新执行不再通过补齐一腿来接受部分开仓。
 
-```text
-DETECTED -> PRECHECKED -> OPENING -> HEDGING -> OPEN
-                                     |          |
-                                     v          v
-                                UNHEDGED    CLOSING -> CLOSED
-                                     |
-                                     v
-                                  RECOVERY -> MANUAL_REVIEW
-```
+结果映射同时核对所有权数量：开仓必须得到方向正确且数量匹配的两腿，关闭或补偿结束必须
+确认库存归零。库存仍有未知状态、未完成请求、dust 或与结果不一致时保留 `RECOVERY`。
+取消或异常发生在 L2 提交之后、业务结果写入或最终账户检查期间，同样持久化恢复阻断。
 
-首期推荐 `IOC-IOC`：两边发送受保护的 IOC 限价单，按实际成交量计算 delta，再立即对冲未匹配部分。任何拒单、超时、未知状态或撤单竞态都必须暂停新信号并进入恢复流程。后续才考虑 maker-taker，因为被动腿会增加单腿暴露和逆向选择风险。
+## 持久化和恢复
 
-## 风控
+新周期只在 `arbitrage_cycles` 保存业务信息及 `execution_context_json`：标记
+`managed_by="coordinator"`，并关联任务、完整交易对上下文与开平仓 Intent。
+若进程在周期写入后、对应 Intent 写入前退出，该周期仍进入公共阻断和只读恢复列表；
+正常初次提交仅以完全匹配的业务身份与请求身份豁免本周期，不豁免其他遗留周期。
+订单身份、确认、逐笔成交、费用和补偿记录统一写入公共 L2 表；不会重复写入旧
+`arbitrage_cycle_legs` 或 `arbitrage_fills`。
 
-至少需要以下限制：`max_cycle_notional_usd`、`max_open_cycles`、`max_unhedged_qty`、`max_unhedged_usd`、`max_unhedged_ms`、`min_net_edge_bps`、`max_quote_age_ms`、`max_slippage_bps`、`max_margin_usage_pct`、`daily_loss_limit_usd` 和 `max_consecutive_failures`。
+`ArbitrageRecovery` 分两种读取路径：
 
-以下事件触发全局 kill switch：Arcus WS 序列断裂、行情过期、一侧 API 连续失败、对冲延迟超限、净敞口超限、保证金不足或日亏损达到上限。恢复前禁止创建新周期。
+- 新周期通过 L2 查询执行结果、刷新订单及账户事实，再读取所有权数量。未知订单或账户漂移仍为
+  `RECOVERY`，不能仅凭缓存库存把周期改为 `OPEN` 或 `CLOSED`。
+- 旧周期保留既有订单身份，使用 L2 的只读旧订单检查接口。缺失网络、交易对或可靠订单事实时
+  进入 `MANUAL_REVIEW`，不自动认领、重发或清除记录。
 
-## 数据和审计
+旧成交的重复 ID 必须对应同一腿和相同数量、价格；发生跨合约 ID 冲突或成交事实改变时保留原记录，
+进入人工核对。旧 `arbitrage_fills` 表的费用零默认值属于历史结构，不能用于断言费用已确认；
+新执行的费用完整性由公共 L2 账本表示。
 
-每个 `ArbCycle` 必须保存配对、方向、目标和实际成交数量、两腿订单 ID、预期净价差、实际手续费、资金费、滑点、最大裸露时间、剩余敞口、最终 PnL 和关闭原因。逐笔成交保存交易所时间与本地接收时间，便于复盘延迟和证明真实风险转移。
+周期恢复不发送新订单。需要补偿或处理执行阻断时使用公共执行恢复入口。旧未完成周期、
+`MANUAL_REVIEW` 及新周期的未解决恢复状态参与公共阻断；单独启动其他 L3 程序不能绕过它。
 
-## 配置示例
+`omnitrade-arb spread recover --json` 只读列出实际参与公共阻断的周期，包含保存的原因、
+执行上下文和旧订单身份。它不会连接交易所、重发订单、确认结案或清除阻断；
+历史 `MANUAL_REVIEW` 仍等待人工核对。该入口与 L2 使用同一阻断查询，避免旧记录被管理界面遗漏。
 
-```yaml
-arbitrage:
-  enabled: false
-  dry_run: true
-  # order policy; both legs must use IOC in stage three
-  execution_mode: ioc_ioc
-  # hedged executor network mode: offline, testnet, or mainnet
-  hedged_execution_mode: offline
-  testnet_confirmed: false
-  venues: [arcus, hyperliquid, binance]
-  pairs:
-    - base: BTC
-      market_type: perp
-      venue_a: arcus
-      symbol_a: BTC-USD
-      venue_b: hyperliquid
-      symbol_b: BTC/USDC:USDC
-  min_net_edge_bps: 15
-  max_quote_age_ms: 500
-  max_unhedged_ms: 1500
-  max_unhedged_usd: 100
-  max_cycle_notional_usd: 1000
-  max_open_cycles: 1
-  max_slippage_bps: 8
-  cooldown_seconds: 30
-```
+## 测试网 Canary
 
-主网必须单独使用密钥和 endpoint，默认关闭，并先经过 replay、paper、testnet 和 canary 阶段。当前测试网执行器允许 Arcus、Hyperliquid、Binance 三家之间的任意两所线性永续配对；`onefill arb testnet-smoke` 只做三家只读连通性检查，不发送订单。测试网执行器要求两侧均为 `NetworkType.TESTNET`、支持 IOC 和 client order ID，并要求持久化周期后才允许提交。Arcus 的 `202 ACK` 只表示请求受理，必须等 `orders`/`userFills` 或 REST client ID 查询得到最终证据。
+`TestnetCanary` 通过 `omnitrade-arb spread testnet-canary` 验证一个开仓再关闭的周期：
 
-## 第四阶段：测试网 Canary
+1. 检查精确确认串、两个不同交易所、测试网凭据和当前线性单位永续 Instrument。
+2. 确认双方账户初始仓位为零且没有挂单，账本没有待处理周期；检查 IOC、client order ID、
+   数量精度、每腿预算和每笔 100 USD 硬上限。
+3. 开仓、关闭前分别读取盘口。价格必须在中价 ±0.5% 内，使用 ±0.4% 的初始限价及交易所有效
+   tick；深度不足、最小数量不满足或超预算时拒绝该阶段。
+4. 通过共享 L2 执行。只有完整开仓才进入关闭步骤；关闭后再次确认实际账户归零、无挂单，
+   再把周期记为 `CLOSED`。
+5. 关闭行情保护失败、账户核对失败、异常或取消时保留 `RECOVERY` 和原执行关联。
 
-第四阶段通过 `TestnetCanary` 和受保护的 `onefill arb testnet-canary` 入口验证一条完整链路：
-
-1. 仅允许 Arcus、Hyperliquid、Binance 中选择两个交易所，并解析双方当前测试网线性永续合约。
-2. 确认两边同 symbol 零仓位、无挂单，且 store 无未完成或 `MANUAL_REVIEW` 周期；
-   检查 client order ID、IOC、数量精度、默认每笔 25 USD 限额及 100 USD 硬上限。
-3. 开仓前与平仓前分别读取盘口，按中价 ±0.5%、品种有效价格 tick 和数量步长校验两腿；
-   实际限价偏移为 ±0.4%，为发送前实时复核保留 0.1 个百分点余量。
-   保护区间深度不足、价差过大或单笔超预算时不发该阶段订单。
-4. 持久化周期和两腿身份后开仓；确认成交后平仓，实际两边仓位为零且无挂单后才记
-   `CLOSED`。未知提交不重发；关闭保护失败、异常或取消保留 `RECOVERY` 与订单身份。
-   已知成交不平衡可用新的 hedge client ID 做有界对冲，不能重复未知原单。
-
-入口必须携带精确确认串，示例：
+Canary 先保存恢复阻断，再读取关联执行结果用于报告。执行引用不存在或查询失败不能清除阻断。
 
 ```bash
-uv run --locked onefill arb testnet-canary \
+uv run --locked omnitrade-arb spread testnet-canary \
   --venue-a arcus --venue-b hyperliquid --base BTC --quantity 0.0001 \
   --max-notional-usd 25 --confirm TESTNET_CANARY --json
 ```
 
-Arcus 的 `master_wallet_address` / `api_key` / `api_signing_key`、Hyperliquid 的 `master_wallet_address`、
-`api_wallet_address`、`api_wallet_private_key`（同网络已批准且独立于主钱包），以及 Binance Demo HMAC key/secret
-必须配置在本地 `config/secrets.testnet.yaml` 中，并保留顶层 `network: "testnet"`。
-smoke 和 Canary 固定选择测试网凭据，不读取主网文件或公共 `secrets.yaml` 的交易所字段。
-缺少任一方凭据时，Canary 在提交前拒绝；只读 smoke 检查不要求这些私有凭据。
+Canary 固定使用测试网配置。交易所凭据保存在 `config/secrets.testnet.yaml`，必须带有正确的
+网络标记；缺少任一方私有凭据时拒绝。`testnet-smoke` 只做连通性读取，不发送交易请求。
+[DEX 测试网验证](../../user-guide/examples/dex-testnet-validation.md)提供独立的显式交易验证流程。
 
-专用[DEX 测试网验证](../../user-guide/examples/dex-testnet-validation.md)把两个方向的
-Canary 与单所生命周期纳入同一独立 store，默认只读；显式交易开关启用后，所有订单由
-每笔 100 USD、整轮 5000 USD 上限统一门控。真实订单、WS 和恢复结果只在本轮报告中
-判定，不能从离线测试或行情读取成功推出交易链路通过。
+## 验证
 
-## 验收顺序
+`tests/arbitrage/spread/` 覆盖行情和盈利计算、L2 委托、周期结果映射、测试网与预算门控、
+未知订单不重发、取消后的身份保留、开仓补偿、部分关闭、账户漂移和旧数据恢复。
+Canary 集成测试使用内存交易所替身与真实 L2，不发送网络订单。
 
-先验证盘口回放、深度 VWAP、费用模型、合约映射和故障注入；再验证 Arcus 的 WS 重连、序列恢复和 `userFills`；使用 `testnet-smoke` 完成只读连通性检查后，再使用精确确认串运行一次小额 Canary。主网仍不属于本阶段。验收指标包括实际净 PnL、裸露数量和持续时间、订单恢复率、报价延迟及所有费用。
+离线检查通过不代表真实交易所链路已验证；真实测试网验证需要单独显式执行。

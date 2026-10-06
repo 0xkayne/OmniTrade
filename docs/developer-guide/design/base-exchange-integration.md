@@ -2,7 +2,7 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-29
+updated: 2026-10-04
 applies_to: src/exchange/, src/market/, src/coordinator/, config/exchanges.yaml
 ---
 
@@ -73,9 +73,16 @@ Arcus 和 Hyperliquid 都由主账户授权独立 API 签名者；前者 API 身
 
 `ExchangeFactory.create_exchange` 根据 `type`/`adapter` 注册并实例化适配器。`native` 不应再被无条件拒绝；未知 adapter 必须立即抛出带交易所名称的配置错误。初始化仍统一执行网络覆盖、`connect()`、超时和日志。建议使用显式注册表：`NATIVE_ADAPTERS = {"arcus": ArcusExchange}`。
 
+工厂在返回前拥有已创建的适配器：连接失败或超时关闭失败实例；`fail_fast` 和取消同时关闭
+此前已初始化的实例。清理某个连接失败不妨碍其他连接关闭，也不覆盖原始失败。
+初始化日志和包装异常只保留 venue、阶段与异常类型，避免输出传输异常中的签名 URL。
+适配器自身保存配置的 `execution_account_id`，使直接装配与 CLI 装配使用相同账户归属。
+
 ### 原生适配器
 
-新增 `src/exchange/arcus.py`，继承 `BaseExchange`，只实现 Arcus 协议和内部模型转换。共享 HTTP 会话、网络切换、余额缓存和资源关闭逻辑；必要时覆盖 `_get_auth_headers` 或增加专用签名函数。
+`src/exchange/arcus.py` 继承 `BaseExchange`，只实现 Arcus 协议和内部模型转换，共享 HTTP 会话、
+余额缓存和资源关闭逻辑。Arcus、CCXT 与 Binance 实例固定网络；切换网络必须重新选择凭据并
+创建适配器，不能更改已有客户端的网络标签。资源关闭幂等，HTTP 与 WS 均尝试释放。
 
 至少实现：
 
@@ -90,9 +97,21 @@ Arcus 和 Hyperliquid 都由主账户授权独立 API 签名者；前者 API 身
 
 响应必须经过 `parse_order_snapshot` 或等价 native 转换，不能把 Arcus 状态名直接传给协调器。无法可靠计算的费用、均价或数量保持 `None`，不能猜测。
 
+成交 ID 可以去重，但相同 ID 的数量、价格或费用事实冲突必须报错；费用和已实现盈亏不接受
+非有限数值。Arcus 已接单后补充成交资料失败时保留订单身份并返回 `unknown`，成交明细不完整时
+同样保持未确认。CCXT 禁止传输层自动重试，由 L2 使用原订单身份查询不确定结果；
+写请求结果未知也会使余额缓存失效。
+查询结果必须与已保存的 order ID、client order ID 和市场相符；其他订单的事实不得进入当前执行记录。
+`fetch_free_margin()` 复用同一账户路由的余额快照，统一返回 `free` 映射；
+不会把 CCXT 的扁平余额字典当作内部账户结构，也不在认证或网络失败后重复查询以掩盖原错误。
+
 ### WebSocket 生命周期
 
 WS 必须有连接状态、订阅表、心跳、重连退避和关闭路径；仅在 venue 要求时刷新鉴权。公共行情和账户订单可共用 socket，但消息必须按 channel、market、账户隔离。重连后重新订阅并标记订单簿需要快照；断线期间的增量不得伪装成连续数据。
+
+Arcus 盘口消费者使用 channel 与 market 联合队列；并发订阅不会互相消费另一市场的快照。
+重连保留等待中的队列并清除旧盘口数据。公共 `OrderbookCache` 收到空盘口、非有限值、非正数量、
+乱序档位、交叉盘口或错误 symbol 时立即失效此前缓存，等待有效快照或使用 REST 回退。
 
 ### 市场与 symbol 映射
 
@@ -103,6 +122,8 @@ WS 必须有连接状态、订阅表、心跳、重连退避和关闭路径；�
 - 认证失败、参数错误、余额不足、限流、网络错误和拒单映射为可区分异常或错误代码。
 - 只自动重试幂等 GET、查询和带稳定 client ID 的请求；下单超时进入“结果未知”查询流程，禁止盲目重发。
 - 日志记录 endpoint、请求 ID、延迟和结果类别，脱敏 key、签名、私钥和完整请求体。
+- Arcus HTTP 错误只输出 endpoint 与 HTTP 状态，不转发可能回显签名载荷的响应正文；
+  非 JSON 的成功响应也视为协议失败。
 - 时间戳偏差、nonce 重复、签名失败和 WS 鉴权失败提供可操作信息。
 - 默认配置不得启用真实交易；网络切换通过 `NetworkType` 和配置完成，业务代码不得硬编码网络分支。
 
@@ -130,8 +151,8 @@ WS 必须有连接状态、订阅表、心跳、重连退避和关闭路径；�
 uv run --locked pytest tests/exchange -q
 uv run --locked pytest tests/market tests/coordinator -q
 uv run --locked pytest -m network -k arcus
-uv run onefill venues
-uv run onefill instruments --venue arcus --refresh
+uv run omnitrade-quant onefill venues
+uv run omnitrade-quant onefill instruments --venue arcus --refresh
 ```
 
 完成标准：Arcus 可通过同一工厂和 `BaseExchange` 合同初始化；上层无需知道实现是否使用 CCXT；所有已声明能力有 fixture 或 testnet 证据；WS 的 `contents` envelope、盘口 `lastSequenceId` gap 恢复、`userFills` 快照/去重和 client ID 查询均有测试；未实现能力显式失败而不是模拟成功。

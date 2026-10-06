@@ -2,8 +2,8 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-30
-applies_to: src/ 下所有模块的公开类、类型别名和模块级函数
+updated: 2026-10-06
+applies_to: 全项目的产品、功能和工具命名；src/ 下所有模块的公开类、类型别名和模块级函数
 ---
 
 # 命名规范
@@ -16,6 +16,16 @@ applies_to: src/ 下所有模块的公开类、类型别名和模块级函数
 模块划分和依赖方向见[代码目录结构规范](directory-structure.md)；本文只负责**名字**。
 
 ## 1. 大小写和单位后缀
+
+### 产品、功能与项目工具
+
+- 产品展示名统一为 **Omnitrade**；包名、可执行命令和项目级工具前缀使用小写 `omnitrade`。
+- Harness 服务于整个项目，skill 统一使用 `omnitrade-*`。目录名、`SKILL.md` 的 `name`、`.agents/skills/` 与 `.claude/skills/` 两套发现链接、文档导航及图表引用必须一致。两套链接均以相对路径直接指向 `docs/developer-guide/harness/` 中同一份正文，不复制 skill 目录。
+- **oneFill** 仅指量化模块中的手工协调执行功能。其命令和包路径使用 `onefill`（如 `omnitrade-quant onefill`、`src/strategy/onefill/`），类型名使用 `OneFill`（如 `OneFillService`）。公共执行内核、存储及其他模块不冠以此功能名。
+- 已持久化的 `strategy.onefill` / `task_id="onefill"` 与历史账本 `onefill.db` 属于功能归属或兼容标识，不能随产品改名替换。兼容说明和测试保留原值；通用示例使用当前配置或调用方传入的路径。
+- 外部仓库 URL 中的 `OmniTrade` 及默认克隆目录使用实际仓库名，不能按展示名替换而破坏链接。
+
+### 代码符号与单位
 
 - 类名使用 `PascalCase`：`InstrumentRegistry`、`RiskValidator`、`BacktestEngine`。
 - 函数、方法和变量使用 `snake_case`：`fetch_many`、`quote_preference`、`planned_qty_base`。
@@ -111,21 +121,21 @@ grep -rn --include='*.py' -E '^(class|[A-Za-z_]+ +=) ' src/ | grep -w '<新名�
 
 `*Row` 是"持久化表的行形态"的固定标记，**不得用于其他含义**。
 
-### `src/strategy/`（框架）— Bar / Signal / Strategy / Candle
+### `src/strategy/`（框架）— Signal / Strategy
 
-| 词根 | 符号 |
-|---|---|
-| 领域术语本身 | `Bar`、`Signal`、`Strategy` |
-| `Candle*` | `CandleService`、`DEFAULT_VENUES` |
-| `Fill*` | `FillResult` |
-| 注册表 | `register_strategy`、`get_strategy`、`list_strategies` |
-| K 线工具 | `aggregate_candles`、`merge_coarse`、`coarse_trend`、`bar_contexts`、`ensure_derived`、`make_buy_prefilter` |
+`Strategy.on_bar(bar, position)` 接收 `StrategyPosition` 成交事实，产生 `Signal`。
+`StrategyRunner` / `StrategyRunConfig` 管理实盘任务，`SignalPreview` 只管理通知用虚拟状态；
+`OneFillService` 管理手工执行归属。注册表保留 `register_strategy`、`get_strategy`、`list_strategies`。
+`make_buy_prefilter` 属于本层业务规则。
+
+`Bar`、`CandleService`、`FillResult`、`WatchItem` 与中性时间聚合位于 `src/market/`；
+`CandleKey` 是 `src/persistence/candles.py` 的缓存列键；`load_watchlist` 只在 CLI 读配置。
 
 ### `src/strategy/algos/` — 算法名
 
 新增策略遵循固定形状：`<AlgoName>Params`（超参 dataclass）+ `<AlgoName>Strategy`（`Strategy` 子类，`name` ClassVar 用小写算法名）。现有 `PairBandParams`、`PairBandStrategy`。
 
-### `src/strategy/funding_arb/` — Funding / Hedged / Arb
+### `src/arbitrage/funding/` — Funding / Hedged / Arb
 
 | 词根 | 符号 |
 |---|---|
@@ -135,15 +145,15 @@ grep -rn --include='*.py' -E '^(class|[A-Za-z_]+ +=) ' src/ | grep -w '<新名�
 | `Position*` | `PositionStatus` |
 | 计算模型 | `NetReturn` |
 
-### `src/strategy/price_watch/` — Watch / Band / Telegram
+### `src/price_watch/` — Watch / Band / Telegram
 
 | 词根 | 符号 |
 |---|---|
-| `Watch*` | `WatchItem`（在框架根 `strategy/watchlist.py`） |
+| `Watch*` | `WatchItem`（共享值对象位于 `market/watchlist.py`） |
 | `PriceWatch*` | `PriceWatcher`、`PriceWatchConfig` |
-| `Band*` | `BandRule`、`BandState`、`BandSignal`、`evaluate_band`（在 `strategy/signals/band.py`） |
+| 注入接口 | `WatchSignal`、`AlertEvaluator`、`JournalRecorder`、`JournalReceipt` |
 | `Telegram*` | `TelegramSender` |
-| 窗口计算 | `window_extremes`、`latest_close`、`prune_window`、`load_watchlist` |
+| 窗口计算 | `window_extremes`、`latest_close`、`prune_window` |
 
 ### `src/strategy/backtest/` — Backtest / Portfolio
 
@@ -153,7 +163,7 @@ grep -rn --include='*.py' -E '^(class|[A-Za-z_]+ +=) ' src/ | grep -w '<新名�
 | `Portfolio*` | `Portfolio`、`PortfolioPosition` |
 | 指标 | `compute_metrics` |
 
-### `src/strategy/trade_log/` — Trade
+### `src/trade_log/` — Trade
 
 `TradeRecord`、`FIELDS`、`to_csv`、`to_json`。
 
@@ -171,6 +181,20 @@ grep -rn --include='*.py' -E '^(class|[A-Za-z_]+ +=) ' src/ | grep -w '<新名�
 ### `src/observability/` — Metrics / Logging
 
 `MetricsEmitter`、`NoopMetrics`、`setup_logging`、`JSONFormatter`、`StructuredLogger`。
+
+### 公共执行与四功能接口
+
+- `TradeLogService`、`TradeExport`：日志应用服务及有类型的导出结果。
+- `StoreTransactionMixin`、`serialized_store_operation`：存储操作串行化和显式事务；`ExecutionPnlRow` 是执行盈亏列数据。
+- `src/cli/common.py`：四入口共享的全局选项、Console 和 `EXIT_*`。
+- `ArbQuantity`、`match_arb_quantity`：线性合约共同基础数量；`CanaryVenue`：只读市场/账户端口。
+- `ExecutionInventory`：L2 库存与成本归属；`LegacyOrderInspection`：历史订单只读恢复请求。
+- `IntentLeg`：明确标的与数量的执行腿；`IntentResult`、`IntentLegResult`：公共执行事实。
+- `cancel_pending_intent`：L2 对尚未创建执行腿的待执行请求进行原子取消，保留已有库存归属。
+- `StrategyPosition`：策略可见的持仓视图；`StrategyRunner`：实盘长期循环。
+- `TradeLogService`：人工日志应用服务；`create_signal_preview`：监控使用的信号预览工厂。
+- `RESIDUAL_DUST`：正常现货退出后只有已确认不可交易余额的非阻断结果；不是零余额或全部成交。
+- `owner` / `task_id`：跨重启稳定的业务归属；`run_id`：一次进程启动的关联。
 
 ## 6. 角色后缀是保留词
 
@@ -217,7 +241,7 @@ grep -rn --include='*.py' -E '^(class|[A-Za-z_]+ +=) ' src/ | grep -w '<新名�
 | `is_` / `has_` / `can_` / `should_` / `use_` | 布尔判断 |
 | `to_` | 格式转换 |
 
-**登记例外**：`src/strategy/mtf.py` 是纯时间工具模块，其中 `interval_ms`、`iso`、`iso_ms` 三个函数无宾语——在本模块内"时间"是唯一话题，加上宾语只是噪声。它们已登记为本规范的例外，**新增无宾语函数必须同样在本表登记**。
+**登记例外**：`src/market/mtf.py` 是纯时间工具模块，其中 `interval_ms`、`iso`、`iso_ms` 三个函数无宾语——在本模块内"时间"是唯一话题，加上宾语只是噪声。它们已登记为本规范的例外，**新增无宾语函数必须同样在本表登记**。
 
 ## 8. 易混名对照
 
@@ -225,7 +249,7 @@ grep -rn --include='*.py' -E '^(class|[A-Za-z_]+ +=) ' src/ | grep -w '<新名�
 
 | 名字 | 位置 | 含义 |
 |---|---|---|
-| `HedgedPosition` | `src/strategy/funding_arb/position_manager.py` | 资金费率套利的对冲仓 |
+| `HedgedPosition` | `src/arbitrage/funding/position_manager.py` | 资金费率套利的对冲仓 |
 | `PortfolioPosition` | `src/strategy/backtest/portfolio.py` | 回测组合的持仓 |
 
 **不得再引入任何裸 `Position`。**
@@ -234,11 +258,11 @@ grep -rn --include='*.py' -E '^(class|[A-Za-z_]+ +=) ' src/ | grep -w '<新名�
 |---|---|---|
 | `Signal` | `src/strategy/base.py` | 策略输出的买卖信号（`Bar` 的产物） |
 | `BandSignal` | `src/strategy/signals/band.py` | 波段状态机的一次触发 |
-| `ArbSignal` | `src/strategy/funding_arb/comparator.py` | 套利方向（开 / 平 / 反向） |
+| `ArbSignal` | `src/arbitrage/funding/comparator.py` | 套利方向（开 / 平 / 反向） |
 
 | 名字 | 位置 | 含义 |
 |---|---|---|
-| `PositionStatus` | `funding_arb/position_manager.py` | 对冲仓的 `OPEN`/`CLOSING`/`CLOSED` |
+| `PositionStatus` | `arbitrage/funding/position_manager.py` | 对冲仓的 `OPEN`/`CLOSING`/`CLOSED` |
 | `INTENT_STATES` / `LEG_STATES` | `coordinator/state_machine.py` | Intent / Leg 的状态机状态 |
 | `BandState` | `strategy/signals/band.py` | 波段持仓状态 |
 
@@ -263,11 +287,11 @@ grep -rn --include='*.py' -E '^(class|[A-Za-z_]+ +=) ' src/ | grep -w '<新名�
 |---|---|---|---|
 | `Signal`（`Literal` 别名） | `ArbSignal` | `funding_arb/comparator.py` | 与 `strategy.base.Signal` 同名不同物 |
 | `Position` | `PortfolioPosition` | `backtest/portfolio.py` | 裸名，与两个 `Hedge(d)Position` 冲突 |
-| `Status` | `PositionStatus` | `funding_arb/position_manager.py` | 与 Intent 状态、`BandState` 混淆 |
+| `Status` | `PositionStatus` | `arbitrage/funding/position_manager.py` | 与 Intent 状态、`BandState` 混淆 |
 | `register` | `register_strategy` | `strategy/registry.py` | 模块级函数缺宾语 |
 | `prune` | `prune_window` | `price_watch/window.py` | 模块级函数缺宾语 |
-| `aggregate` | `aggregate_candles` | `strategy/mtf.py` | 模块级函数缺宾语 |
-| `contexts` | `bar_contexts` | `strategy/mtf.py` | 模块级函数缺宾语 |
+| `aggregate` | `aggregate_candles` | `market/mtf.py` | 模块级函数缺宾语 |
+| `contexts` | `bar_contexts` | `market/mtf.py` | 模块级函数缺宾语 |
 
 同时删除 `src/utils/logger.py`（零导入的死模块，其 `setup_logging` 与 `src/logging_setup.py` 同名冲突）。
 

@@ -2,167 +2,108 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-11
-applies_to: src/strategy/price_watch/ and onefill watch
+updated: 2026-10-04
+applies_to: src/price_watch/, src/strategy/preview.py, src/market/candles.py, omnitrade-watch
 ---
 
-# 价格监控
+# 价格监控与 Telegram bot
 
-`onefill watch run` 是一个常驻守护进程：按固定间隔拉取 K 线，跑策略信号，把买/卖信号推送到
-Telegram，并接受 Telegram 指令动态增删订阅者。它**不发送任何订单**——信号只到通知为止，
-要成交由人去执行，或用 `trades` 记一笔（见[交易台账](strat-trade-log.md)）。
+`omnitrade-watch run` 启动独立的价格监控模块：定期刷新 K 线，评估通知信号，推送到 Telegram，
+同时处理订阅和手工交易日志命令。`omnitrade-watch backfill` 只填充历史行情。
 
-`onefill watch backfill` 复用同一套播种逻辑，只把历史灌进库、不做信号评估也不推告警。
+监控不构造交易请求，也不调用执行内核。实际量化交易由 `omnitrade-quant` 的执行流程处理；
+Telegram `/log` 仅记录已经发生的人工交易，不发送订单。
 
 ## 组件与数据流
 
 <figure markdown="span">
-  <img src="../../../assets/strat-price-watch.svg" alt="strat-price-watch" width="100%">
+  <img src="../../../assets/strat-price-watch.svg" alt="监控经注入的信号预览和日志服务协作的流程" width="100%">
 </figure>
 
-（图源码 `docs/assets/strat-price-watch.dot`，重新生成：`scripts/render_diagrams.sh strat-price-watch`）
+图源码为 `docs/assets/strat-price-watch.dot`，重新生成入口为
+`scripts/render_diagrams.sh strat-price-watch`。
 
-### 不负责什么
-
-| 不负责 | 归谁 |
+| 组件 | 职责 |
 |---|---|
-| 发单成交 | **没有任何组件** —— 信号只到通知为止，成交由人执行 |
-| 信号算法本身 | `signals/band.py` 的 `evaluate_band`（纯函数） |
-| K 线的获取与增量填充 | `CandleService` |
-| 停机通知 | **CLI**，不是 `PriceWatcher` —— 见下方「停机」一节 |
-| 交易流水的落盘 | `trade_log/`（本模块只经 Telegram `/log` 写一笔） |
+| `PriceWatcher` | 监控循环、行情窗口、通知文案与 Telegram 命令处理 |
+| `CandleService` | 按完整标的身份获取和缓存行情，提供粗周期派生数据 |
+| 注入的 `AlertEvaluator` | 消费 Bar，返回通知需要的信号字段 |
+| `TelegramSender` | 推送、单独回复和拉取 bot 更新 |
+| 注入的 `JournalRecorder` | 承接手工交易记录，实际由 TradeLogService 实现 |
 
-**「不发单」是这份设计里最硬的一条约束。** `PriceWatcher` 全流程不构造 `Intent`、
-不接触 `Orchestrator`。把「监控到信号就自动下单」加进来，等于把一个观察工具变成交易系统——
-两者的风险等级完全不同，而信号本身从来没有经过 `Validator` / `RiskValidator`。
+## 功能边界与装配
 
-## 装配
+`src/price_watch/contracts.py` 定义监控需要的结构型接口。`PriceWatcher` 接收
+`evaluator_factory` 与可选 `journal`，不导入量化算法、注册表或交易日志内部模型。
+装配层使用量化公开工厂 `create_signal_preview` 提供每个标的独立的 evaluator，并注入
+日志模块的 `TradeLogService`。监控和其他 L3 模块通过明确的服务接口协作。
 
-`PriceWatchConfig`（`watcher.py`）是运行参数，由 CLI 旗标填充：
+`SignalPreview` 内部复用 PairBand，但维护自己的虚拟持仓：买入通知按信号价记虚拟成本，
+卖出通知清空虚拟持仓。它不会读取或占用真实账户持仓。量化真实执行和回测通过外部成交事实
+驱动策略，监控预览的虚拟成交规则只用于通知，不代表可成交结果。
 
-| 字段 | 默认 | 说明 |
-|---|---|---|
-| `interval_seconds` | 600 | tick 间隔 |
-| `timeframe` | `5m` | 基础周期 |
-| `strategy` | `pair_band` | 注册表里的策略名（见[策略框架](strat-framework.md)） |
-| `window_days` | 5 | 信号窗口长度 |
-| `history_days` | 365 | 首次接触时的播种深度（只在不含已存 bar 时用） |
-| `seed_intervals` | `["5m","1h","4h","1d"]` | 逐周期各自播种为独立序列 |
-| `mtf_interval` / `mtf_sma` | `1d` / 10 | 粗周期买入门；`""` 关闭 |
-| `buy_drawdown_pct` / `sell_rise_pct` | 0.10 / 0.15 | 策略参数 |
-| `signal_cooldown_hours` | 6.0 | 相邻信号最小间隔 |
-| `telegram_cmd_interval_seconds` | 120 | 指令轮询间隔 |
-| `heartbeat_interval_seconds` | 14400 | 心跳间隔 |
-| `dry_run` | false | 只记日志，不发 Telegram |
+通用 Bar、CandleService、K 线聚合与时点上下文位于 `src/market/`；PairBand、策略注册表、
+买卖规则及 MTF 买入过滤仍属于 `src/strategy/`。共享纯数据计算不等于将交易策略放进 L1。
 
-标的来自 `config/watchlist.yaml`，由 `load_watchlist` 解析成 `WatchItem`
-（`symbol` + `tag` 必填，`market_type` 默认 `perp`，`quote_preference` 默认
-`["USDT","USDC","USD"]`）。`tag` 是用户自定义分类，只用于告警文案分组。
+运行参数由 `PriceWatchConfig` 表达，CLI 完成配置解析。标的使用 `WatchItem`，包含 symbol、
+tag、market_type、quote_preference 与可选 venue；未指定 venue 时保持现有交易所优先顺序。
+未设置 `--dry-run` 时必须提供 Telegram sender。参数默认值以
+[CLI Reference](../../user-guide/cli/index.md) 和 `omnitrade-watch run --help` 为准。
 
-`dry_run=False` 而没传 `TelegramSender` 时构造函数直接抛错。
+## 行情缓存与运行流程
 
-## 运行循环
+`PriceWatcher.run()` 先发送启动通知并启动 Telegram 指令轮询，再填充历史数据，随后循环
+执行 `tick()` 和心跳。播种期间仍能处理订阅命令，单个标的处理失败不结束整个监控循环。
 
-`PriceWatcher.run()`：
+每次 tick：
 
-1. 推送启动通知（按 `tag` 分组列出全部标的）；
-2. **先**起 Telegram 指令轮询任务，再跑 `backfill()`——播种可能很慢，但 `/subscribe`
-   在这个过程中就应该可用；
-3. 进入循环：`tick()` → `_maybe_heartbeat()` → 睡到下一个间隔。
+1. 通过 CandleService 解析并刷新标的基础周期窗口。
+2. 用相同的 Instrument 获取粗周期与派生序列，构造 MTF 上下文。
+3. 按网络、场所、产品和原生标的隔离 evaluator；首次预热历史窗口，后续静默补入遗漏 bar
+   和上一根未完成 bar 的最终修订，再评估最新 bar。历史补入不重发旧通知。
+4. 使用信号字段和窗口极值生成通知，通过 Telegram sender 广播。
 
-`tick()` 逐标的做三件事，单个标的抛异常只记日志、不影响其余标的：
+基础缓存 `market_candles` 按 network、venue、market_type、venue_symbol、interval 隔离；
+派生序列额外保留 source_interval。监控默认永续行情不会覆盖或被量化现货行情代替。
+旧的缺少身份字段的缓存表继续保留，不能无条件当成新缓存读取。
 
-- `_refresh_asset(item)` — 取基础周期窗口（`window_days`）与 MTF 粗周期序列；
-- `_evaluate_alert(...)` — 算信号；
-- `_deliver(...)` — 推送。
+`backfill()` 逐个填充配置的播种周期；空缓存使用历史播种深度，已有数据进行增量补齐。
+解析不到标的返回 `resolvable=False`，记录到本进程 `_unresolved` 缓存；暂时性抓取失败
+返回 `None`，本轮跳过、下轮重试。未解析缓存也保留 venue、产品及 quote 偏好，避免同名资产互相抑制。
+实际可获得的历史长度仍取决于交易所。
 
-`backfill()` 对每个 `seed_intervals` 里的周期各调一次 `CandleService.ensure_filled`
-（`since_days=history_days`），每次填一个周期、每个周期是独立序列。首次运行把 365 天的
-5m/1h/4h/1d 都灌进库，之后每次只补尾巴。
+窗口极值用于通知展示，触发买入的窗口高点由算法排除当前 bar 后计算。MTF 使用已完成粗周期
+数据；`mtf_interval` 为空时不抓取粗周期，策略买入过滤也关闭。
 
-### 标的解析与 `_unresolved` 缓存
+## 通知与 Telegram 指令
 
-`ensure_filled` 的两种失败语义在这里被区别对待（见[策略框架](strat-framework.md)）：
+`_notify` 统一处理通知：dry-run 只写日志，否则刷新接收者并发送。接收者由配置中的 master
+会话与数据库中的订阅者合并去重。启动、信号、心跳使用同一投递路径。
 
-- 返回 `None`（暂时性抓取失败）→ 本轮跳过，下轮重试；
-- `resolvable=False`（没有任何已配置的 venue 持有该标的）→ 记入 `_unresolved` 集合，
-  **本进程后续所有 tick / backfill 都不再尝试**，避免每轮重复解析并刷警告。
+指令轮询使用 `getUpdates`，offset 指向上次处理的 update_id 加一，跳过重复更新；
+批次失败会记录并重试，`/log` 通过稳定消息 ID 防止重放重复记账。只接受配置 master 白名单中的发送者
+`message.from.id`；会话 `chat.id` 用于订阅目的地与回复。
 
-`_last_tick_resolved` 记录最近一轮成功取到多少标的，心跳消息里会带上。
-
-### 信号评估
-
-`_evaluate_alert(item, venue, rows, coarse_rows)`：
-
-1. `window_extremes(rows, exclude_latest=False)` 取窗口内最低 `low` 与最高 `high`。
-   这里 `exclude_latest=False`（与 `window_extremes` 的默认相反）——窗口极值只用于告警
-   文案展示区间，不参与触发判断，触发用的窗口高点由策略自己在 `_bars[:-1]` 上算。
-2. `latest_close(rows)` 取最新收盘；`rows[-1]["ts"]` 作为当前时间戳。
-3. `ensure_derived` + `contexts` 计算逐 bar 的 `coarse_trend`（MTF 关闭时为空上下文）。
-4. 取该标的的策略实例。**首次遇到该标的时**，先用 `get_strategy(...)` 建实例、注入
-   `make_buy_prefilter(...)`，然后回放 `rows[:-1]` 把策略状态养到窗口开头，
-   再喂 `rows[-1]` 取信号。之后每轮复用同一个实例（策略状态跨 tick 累积）。
-5. 有信号则连同窗口极值和当前时间一起交给 `_deliver`。
-
-回放这一步是必须的：`PairBandStrategy` 的窗口高点和持仓状态都在实例里，不回放就只剩
-最后一根 bar，窗口高点会退化成单根 bar 的 high。
-
-### MTF 粗周期序列
-
-`_refresh_asset` 在 `mtf_interval` 非空时额外取一次粗周期序列，回溯深度取
-`max(window_days, mtf_sma + 2)`——至少要有 `sma_n` 根已完成粗 bar 才可能算出趋势。
-`mtf_interval` 为空则不做这一步，`contexts` 收到空列表，策略的 `buy_prefilter` 也是 `None`。
-
-### 告警投递
-
-`_notify(text)` 是所有对外消息（告警、启动、停止、心跳）的唯一出口：
-
-- `dry_run=True` 或没有 sender → 只写日志；
-- 否则先 `_refresh_chat_ids()`，再 `TelegramSender.send(text)` 广播。
-
-`_refresh_chat_ids()` 把接收者设为 **secrets 里的 master 白名单 ∪ 数据库
-`telegram_subscribers` 表**（去重保序），所以新订阅者不必重启进程就生效。
-`_last_heartbeat` 保证就算没有任何信号，也会每 `heartbeat_interval_seconds` 发一条存活消息。
-
-`_format_signal` 用 `Signal.metadata` 里的 `window_high` / `buy_price` 渲染中文文案
-（买入信号带自高点回撤百分比，卖出信号带相对买入价的涨幅），价格按量级选小数位。
-
-## Telegram 指令
-
-指令轮询是 `run()` 里独立的后台任务，每 `telegram_cmd_interval_seconds` 调一次
-`TelegramSender.fetch_updates(offset)`，交给 `_handle_telegram_updates` 处理，
-用 `update_id` 推进 offset。
-
-**权限**：只处理 `message.from.id` 在 `_master_chat_ids`（构造时从 secrets 固定）里的消息，
-其余静默忽略。注意判断用的是发送者 `from.id`，不是会话 `chat.id`。
-
-| 指令 | 行为 |
+| 命令 | 行为 |
 |---|---|
-| `/start`、`/subscribe` | `add_subscriber(chat_id)`，回「已订阅」 |
-| `/unsubscribe`、`/stop` | `remove_subscriber(chat_id)`，回「已退订」 |
-| `/status` | 回监控标的数与订阅者数 |
-| `/log ...` | 记一笔手工交易，**仅私聊**（群聊回拒绝提示） |
+| `/start`、`/subscribe` | 为当前会话添加订阅 |
+| `/unsubscribe`、`/stop` | 移除当前会话订阅 |
+| `/status` | 返回监控和订阅状态 |
+| `/log ...` | 在私聊中提交一笔手工交易日志；群聊请求拒绝 |
 
-`/log` 的格式是
-`/log <symbol> <buy|sell> <qty> <price> [venue] [tag] [fee] [strategy] [reason]`，
-前 4 个必填。解析后构造 `TradeRecord` 并 `store.record_trade(...)`；`sell` 且未显式给
-pnl 时由 store 自动配对最近一笔未匹配的 buy 并算 pnl，回执里会带上 pnl。写的是
-CLI `onefill trades` 同一张表——详见[交易台账](strat-trade-log.md)。
+`/log <symbol> <buy|sell> <qty> <price> [venue] [tag] [fee] [strategy] [reason]`
+保留现有参数格式。监控解析文本、鉴权并调用注入的日志服务；TradeRecord 构造、持久化及
+人工买卖记录的盈亏配对由日志模块负责。它与 `omnitrade-journal` 使用同一套人工记录服务，
+不将 L2 的自动成交导入手工台账。详见[交易日志](strat-trade-log.md)。
 
-`_trade_template()` 是格式提示文案，参数错误时随警告一起发出。
+## 停机和验证
 
-## 停机
+循环正常退出、失败或取消时都会取消并等待指令轮询任务结束；CLI 负责在其停止处理流程中发送停止通知。
+Telegram 请求设有超时，只有 HTTP 成功且 API 明确接受才报告发送成功；日志不包含 bot token
+或原始错误响应。通知为尽力投递，失败会记录，但不提供持久通知队列。dry-run 不轮询 bot。
+`PriceWatcher.close()` 关闭由本次装配持有的交易所连接与存储。
 
-`run()` 捕获 `asyncio.CancelledError`：取消指令轮询任务并记日志。
-**不在这里发停止通知**——Ctrl+C 的收尾会关掉当前事件循环，从这里发的消息会被丢弃；
-停止通知由 CLI 在捕获 `KeyboardInterrupt` 后于新的事件循环里发出。
-
-`close()` 关闭各交易所会话与 store。
-
-## 模块位置
-
-| 文件 | 内容 |
-|---|---|
-| `src/strategy/price_watch/watcher.py` | `PriceWatchConfig`、`PriceWatcher` |
-| `src/strategy/price_watch/window.py` | `window_extremes`、`latest_close`、`prune_window` |
-| `src/strategy/price_watch/telegram.py` | `TelegramSender` |
+`src/price_watch/` 包含 watcher、window、telegram 和 contracts。相关测试位于
+`tests/price_watch/`，覆盖注入的 evaluator、行情到通知流程、播种和周期隔离、订阅权限、
+私聊日志及格式错误。共享缓存的网络/产品身份隔离另由
+`tests/market/test_candle_cache.py` 验证。

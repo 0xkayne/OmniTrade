@@ -2,7 +2,7 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-30
+updated: 2026-10-06
 applies_to: src/ 全部分包与模块；tests/ 的目录对应关系
 ---
 
@@ -10,7 +10,7 @@ applies_to: src/ 全部分包与模块；tests/ 的目录对应关系
 
 本文档定义 `src/` 的目标目录层级，以及每个目录允许收什么、禁止收什么。命名规则见[命名规范](naming-conventions.md)；与具体目录和名字无关的编码原则见[编码规范](code-standards.md)。
 
-**当前代码符合本文档。** §9 记录了 2026-09-10 完成的迁移。新增模块时必须同步更新 §4 的目录树，
+本文定义已确认的目标边界。新增模块时必须同步更新 §4 的目录树，
 并确认 §3 的依赖表仍然成立。
 
 ## 1. 为什么需要层级
@@ -43,32 +43,34 @@ applies_to: src/ 全部分包与模块；tests/ 的目录对应关系
 依赖方向自下而上。**同一层的包之间不得互相导入，除非本表显式允许。**
 
 ```text
-L4  cli/              onefill 命令行入口
-        │
-L3  strategy/         策略层：决定「要不要做、做多少」
-L3  arbitrage/         跨所套利领域与独立双腿执行：机会、风控、恢复
-        │
-L2  coordinator/      执行内核：决定「怎么执行」
-        │
-L1  market/           市场域对象 + 行情访问 ────┐
-    persistence/      行存储（不认识领域对象）  │ 允许 market → persistence
-        │                                      │
-L0  exchange/         交易所接入：唯一与外部交易场所通信的层
-        │
-X   observability/    横向：任何层可依赖，它不依赖任何业务层
+L4  cli/             四个独立 CLI，参数、装配与展示
+L3  arbitrage/       funding/ 与 spread/ 套利业务
+    price_watch/     价格监控与 Telegram
+    trade_log/       人工交易日志
+    strategy/        量化执行、回测与 oneFill
+L2  coordinator/     唯一真实订单执行、确认、撤单与恢复边界
+L1  market/          市场对象、行情、K 线与中立计算
+    persistence/     行存储，不解释业务语义
+L0  exchange/        交易所适配器
+X   observability/   横向指标与日志
 ```
 
-**允许的跨层依赖**（且仅限这些）：
+**允许的跨包依赖**（且仅限这些）：
 
 ```text
-cli          → strategy, arbitrage, coordinator, market, persistence, exchange, observability
-strategy     → coordinator, market, persistence, exchange, observability
-arbitrage    → market, exchange（读取 NetworkType/Instrument 和共享 OrderRequest；venue I/O 仍由注入的适配器完成）
+cli          → strategy, arbitrage, price_watch, trade_log, coordinator, market, persistence, exchange, observability
+strategy     → coordinator, market, persistence, observability
+arbitrage    → coordinator, market, persistence, observability
+price_watch  → market, persistence, observability
+trade_log    → persistence, observability
 coordinator  → market, persistence, exchange, observability
 market       → persistence
 exchange     → market, persistence
 persistence  → （无业务依赖）
 ```
+
+L3 功能之间不直接导入。监控需要的信号预览和日志接口通过结构型协议定义，由 CLI
+装配注入量化公开工厂及日志服务。真实订单发送、确认与撤单不能通过注入的适配器绕过 L2。
 
 `exchange → market` 是唯一一处"下层导入上层"却合法的情况：适配器的职责就是把 venue 的原始市场数据**构造成领域对象**（`CCXTExchange.list_markets()` 产出 `Instrument`），这是端口-适配器方向。
 
@@ -78,85 +80,30 @@ persistence  → （无业务依赖）
 
 ```text
 src/
-  __init__.py
-
-  exchange/                # L0 交易所接入
-    base.py                #   BaseExchange 抽象
-    ccxt.py                #   CCXTExchange（通用 CCXT 实现）
-    binance.py             #   BinanceExchange（现货 / U 本位 / 币本位永续）
-    binance_clients.py     #   Binance 固定产品客户端、网络校验与共享额度
-    arcus.py               #   ArcusExchange（native 实现，接入后新增）
-    factory.py             #   ExchangeFactory
-    account_type.py        #   ccxt 账户类型 / 补偿单参数映射
-    order.py               #   OrderCapabilities / OrderRequest / OrderSnapshot
-    orderbook_cache.py     #   OrderbookCache（CCXT venue 的 WS 行情缓存）
-    mock.py                #   MockExchange（测试替身）
-
-  market/                  # L1 市场抽象（领域对象，不导入 exchange）
-    instrument.py          #   Instrument + NetworkType
-    asset.py               #   Asset
-    quote.py               #   Quote、EstimatedFill
-    registry.py            #   InstrumentRegistry
-    quote_fetcher.py       #   QuoteFetcher（对 exchange 只做鸭子类型调用）
-    pair_matcher.py        #   PairMatcher、CrossVenuePair
-    funding_rate_cache.py  #   FundingRateCache
-
-  persistence/             # L1 持久化（只读写行）
-    schema.py              #   建表语句
-    store.py               #   PersistenceStore、*Row
-
-  arbitrage/               # L3 价差套利领域与受保护执行边界
-    config.py              #   YAML 映射的类型化配置契约
-    executor.py            #   offline/testnet 双腿执行协调器（主网拒绝）
-    canary.py              #   单周期、确认串保护的测试网开仓后平仓入口
-    recovery.py            #   重启查询、成交重建和敞口分类
-    lifecycle.py           #   周期状态迁移、净敞口和 PnL
-    models.py              #   配对、机会、周期和成交数据契约
-    normalization.py       #   交易对、合约乘数和基础数量归一化
-    profitability.py       #   深度 VWAP、费用和净价差计算
-    risk.py                #   机会级预检查和限额判断
-    scanner.py             #   并发读取多交易所报价
-
-  coordinator/             # L2 执行内核
-    intent.py              #   Intent、LegConfig
-    plan.py                #   Plan、PlannedLeg
-    state_machine.py       #   Intent/Leg 状态与合法转移
-    planner.py             #   Planner
-    validator.py           #   Validator
-    risk.py                #   RiskValidator
-    executor.py            #   Executor
-    protection.py          #   LegProtection、保护价与报价检查
-    leg_orders.py          #   LegOrderManager：持久化、发送、确认与撤单
-    leg_context.py         #   执行上下文转换、原生成交量和持仓基线核对
-    reconciler.py          #   Reconciler
-    orchestrator.py        #   Orchestrator
-    timing.py              #   TimingCollector
-
-  strategy/                # L3 策略层
-    base.py                #   Strategy、Bar、Signal
-    registry.py            #   register_strategy / get_strategy
-    candles.py             #   CandleService
-    mtf.py                 #   多周期上下文
-    watchlist.py           #   WatchItem / load_watchlist（框架、backtest、price_watch 共用）
-    signals/               #   可复用信号算法：纯函数，无状态，不注册
-      band.py              #     BandRule/BandState/BandSignal/evaluate_band
-    algos/                 #   Strategy 适配器：注册进 registry，供 watch/backtest 按名取用
-      pair_band.py         #     PairBandStrategy
-    funding_arb/           #   功能域：资金费率套利
-    price_watch/           #   功能域：价格监控
-    backtest/              #   功能域：回测
-    trade_log/             #   功能域：手工交易台账
-
-  cli/                     # L4 入口
-    main.py                #   Typer 应用与全部命令
-    bootstrap.py           #   依赖装配（每类命令一个 build_*）
-    config.py              #   入口配置读取、网络归一化和分网络凭据选择
-    agent_api.py           #   程序化 Intent 提交入口
-
-  observability/           # X 横向
-    metrics.py             #   MetricsEmitter、NoopMetrics
-    logging.py             #   结构化日志（原 src/logging_setup.py）
+  cli/                 # 四个入口、共享配置与装配、程序化边界
+    common.py          # 全局选项、终端输出与退出码
+  arbitrage/
+    funding/           # 资金费率套利
+    spread/            # 价差套利；执行由 L2 提供
+    sizing.py          # 双腿共同数量决策
+  price_watch/         # 监控、Telegram 与注入接口
+  trade_log/           # 记录模型、应用服务及导出
+  strategy/
+    base.py            # Strategy、Signal、StrategyPosition
+    registry.py        # 策略注册
+    algos/             # 策略实现
+    signals/           # 纯交易判断
+    backtest/          # 历史回放与模拟组合
+    onefill/           # 手工交易应用逻辑
+  coordinator/         # Intent、执行计划、订单生命周期、库存与恢复
+  market/              # Instrument、Bar、行情/K 线、聚合与缓存
+  persistence/         # 表、增量迁移、行和存储接口
+    transactions.py    # 同连接操作串行化及可重入事务
+  exchange/            # CCXT/native 适配器与 MockExchange
+  observability/       # 日志与指标
 ```
+
+目录内文件以实际职责命名；公开契约登记于命名规范，当前文件清单通过 `rg --files src` 核对。
 
 ## 5. 各目录收录规则
 
@@ -213,26 +160,17 @@ async def load_instrument_rows(self) -> list[InstrumentRow]:
 
 **不收**：策略与信号（`strategy/`）、venue 适配细节（`exchange/`）。`account_type.py` 里的 ccxt 账户类型映射属于适配细节，移入 `exchange/`。
 
-### 5.5 `strategy/` — 策略层
+### 5.5 L3 功能模块
 
-包根平铺的是**框架**（`base`/`registry`/`candles`/`mtf`），子包是**功能域**。三者的区别必须清楚：
+`strategy/` 只收量化算法、执行、回测、oneFill 业务；`arbitrage/` 收两类套利的判断和周期。
+`price_watch/` 收监控通知与 bot 交互；`trade_log/` 收人工交易记录及管理服务。
 
-| 位置 | 性质 | 规则 |
-|---|---|---|
-| `strategy/*.py` | 框架 | 不依赖任何功能域子包 |
-| `strategy/signals/` | 可复用信号算法 | 纯函数 + 算法内部状态；不注册；不依赖任何功能域 |
-| `strategy/algos/` | `Strategy` 适配器 | 继承 `Strategy`，通过 `register_strategy` 注册，供 `watch`/`backtest` 按名取用 |
-| `strategy/<功能域>/` | 功能域 | 只允许依赖框架、`signals/`、`algos/` 和下层包；**功能域之间不得互相导入** |
+策略、信号和买卖过滤规则不下沉到 L1。中立 Bar、K 线取数、时间聚合归 `market/`。
+四个功能之间不直接导入，装配层通过公开接口注入协作能力。日志服务只记录人工事实，
+不承担真实交易；监控的虚拟信号持仓与量化实际持仓隔离。
 
-`signals/` 与 `algos/` 的分工解决 `algos → price_watch` 这条违规边：`evaluate_band` 是纯算法，归 `signals/band.py`；`PairBandStrategy` 是适配器，归 `algos/pair_band.py`；`price_watch` 两个都依赖，但反过来不被依赖。
-
-同一原则也把 `WatchItem` 提到了框架根：`strategy/watchlist.py` 同时被框架（`candles.py`）、
-`backtest` 和 `price_watch` 使用，它不属于任何单一功能域。
-
-**已知例外：`price_watch → trade_log`。** `price_watch/watcher.py` 的 Telegram `/log` 指令会构造
-`TradeRecord` 写 `trades` 表，因此功能域之间存在这一条单向依赖。它的成因是 Telegram 指令分发
-目前内嵌在 `PriceWatcher` 里；要消除这条边，需要把指令处理拆成独立模块，属于另一次改动。
-在此之前它是**唯一**允许的功能域间依赖，其余一律禁止。
+量化包内部：框架不导入业务子包；注册表允许惰性载入 algos；algos 可依赖 signals；
+backtest、onefill 与实盘运行器依赖框架和下层，不向框架泄漏业务生命周期。
 
 ### 5.6 `cli/` — 入口层
 
@@ -258,7 +196,7 @@ async def load_instrument_rows(self) -> list[InstrumentRow]:
 
 - 包名 = 层名，单数：`exchange/`、`market/`、`persistence/`、`coordinator/`、`strategy/`、`cli/`。不使用复数。
 - 文件名表达一个主要职责；包名已经表达的层次不重复进文件名（`exchange/base.py`，不是 `exchange/base_exchange.py`）。
-- 一个文件原则上不超过 ~500 行。超过时先确认它是否混装了多个职责，而不是直接拆分。当前超限文件：`cli/main.py`（1853）、`exchange/ccxt.py`（1238）、`persistence/store.py`（1144）。
+- 一个文件原则上不超过 ~500 行。超过时先确认它是否混装了多个职责，而不是直接拆分。文件长度由 `wc -l src/*/*.py` 查询，不在规范里维护行数快照。
 
 ## 8. 测试目录对应关系
 
@@ -266,6 +204,8 @@ async def load_instrument_rows(self) -> list[InstrumentRow]:
 
 ```text
 tests/
+  test_architecture.py  # 仓库级架构约束
+  test_skills.py        # 仓库级 Harness 校验工具与技能发现契约
   exchange/     ← src/exchange/
   market/       ← src/market/
   persistence/  ← src/persistence/
@@ -274,7 +214,9 @@ tests/
   strategy/     ← src/strategy/
     signals/    ←   src/strategy/signals/
     algos/
-    funding_arb/  price_watch/  backtest/  trade_log/
+    backtest/
+  price_watch/  ← src/price_watch/
+  trade_log/    ← src/trade_log/
   cli/          ← src/cli/
   e2e/          # 跨模块的端到端测试，无对应源码目录
   fixtures/     # 共享测试数据
@@ -284,40 +226,17 @@ tests/
 （Executor、Reconciler）需要 `MockExchange` + 内存 SQLite。判断一个新组件该配哪种，看它有没有副作用即可。
 
 **测试放哪由被测模块决定，不由测试类型决定。** 当前实际使用的 marker 只有 `network` 和 `slow`
-（在 `pyproject.toml` 注册）。`unit` / `integration` 这类按类型分的目录已在 §9 阶段 8 解散。
+（在 `pyproject.toml` 注册）。不新增 `unit` / `integration` 这类按测试类型分类的目录。
+
+仓库级工具检查放在 `tests/` 根目录。`test_skills.py` 使用临时仓库验证
+`scripts/validate_skills.py` 的元数据与发现链接检查，不调用模型，不访问真实交易所。
 
 `tests/e2e/test_dex_testnet.py` 是 Arcus / Hyperliquid 专用真实测试网入口，运行编排位于
 同目录的 `dex_testnet_runner.py`。两者 import 不做 I/O，网络用例默认只读；真实发单必须
 显式传入 `--dex-testnet-trades`，受每笔和整轮预算约束，证据写入独立运行目录及数据库。
 具体参数和验收边界见[DEX 测试网验证](../../user-guide/examples/dex-testnet-validation.md)。
 
-## 9. 迁移记录（2026-09-10 完成）
-
-分阶段执行，每阶段结束后测试全绿再进入下一阶段。先做低风险的搬运，最后做需要改行为的解耦。
-
-阶段 2 建立的 `legacy/` 后来被整体删除（见 `git log -- src/legacy`）：它没有测试、没有调用方，
-配置也与唯一的 venue 对不上，留着只会继续腐烂。表中保留该行是因为它记录的是本次迁移做过什么。
-
-| 阶段 | 内容 | 结果 |
-|---|---|---|---|
-| 1 | 删除死代码：`utils/data_processor.py`、`funding_arb/premium_tracker.py` | 完成 |
-| 2 | 建 `legacy/`，把 legacy 从 `core/`、`strategies_legacy/`、`utils/`、`main.py` 迁入；留 shim | 完成 |
-| 3 | `core/` + `exchanges/` 合并为 `exchange/`，`account_type.py`、`mock_backend.py` 一并迁入 | 完成 |
-| 4 | 解开 `market ↔ exchange` 环：`NetworkType` 移入 `market/instrument.py`；`orderbook_cache.py` 移入 `exchange/`；`quote_fetcher` 的 cache 参数改用本层 `Protocol` | 完成 |
-| 5 | `src/logging_setup.py` → `observability/logging.py`；删除已空的 `utils/` | 完成 |
-| 6 | `price_watch/alerts.py` → `strategy/signals/band.py`，改 `algos/pair_band.py` 与 `price_watch` 的导入 | 完成 |
-| 7 | 按 §5.3 解耦 `persistence`：不再导入 `BLOCKING_STATE`、`Instrument`、`Asset`、`NetworkType` | 完成 |
-| 8 | `tests/` 按 §8 重排；解散 `tests/unit/`、`tests/integration/` | 完成 |
-
-阶段 3 和 4 都碰 `NetworkType`，必须按顺序做：阶段 3 先把 `core/` 改名，阶段 4 再把它挪进 `market/`。
-
-阶段 7 是唯一改行为的阶段：`PersistenceStore.load_instruments()` 的返回类型变了，
-`is_blocked_by_needs_manual()` 的归属从 `store` 移到了 `coordinator`。阻断语义由
-`tests/coordinator/test_orchestrator.py::test_blocked_by_needs_manual` 覆盖（它用真实的
-`PersistenceStore`，所以换 API 后仍然有效），`tests/persistence/test_blocking.py` 退化为对
-`count_intents_with_status` 这个纯查询的测试。
-
-## 10. 检查方式
+## 9. 检查方式
 
 §3 的依赖表和 §8 的测试目录对应关系由 **`tests/test_architecture.py` 断言**，每次 `pytest`
 都会跑，不需要人工核对：

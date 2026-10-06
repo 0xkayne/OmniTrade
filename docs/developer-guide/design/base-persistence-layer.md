@@ -2,7 +2,7 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-30
+updated: 2026-10-04
 applies_to: src/persistence/
 ---
 
@@ -19,7 +19,7 @@ Omnitrade uses dual persistence: SQLite for the transactional state machine, and
 （图源码 `docs/assets/base-persistence-layer.dot`，重新生成：`scripts/render_diagrams.sh base-persistence-layer`）
 
 **两种落盘的分工不是冗余，是刻意的**：SQLite 支持事务性查询与状态机推进，
-JSONL 只追加、不可变，是争议发生时的真值源。`store.py` 的 `*Row` 数据结构是行的形态——
+SQLite 已提交的请求、快照和持仓是恢复依据；JSONL 只追加，提供独立审计证据。两者不构成跨文件事务，也不承诺仅凭 JSONL 自动重建完整数据库。`store.py` 的 `*Row` 数据结构是行的形态——
 **持久化层只读写列，不构造 `Intent` / `Instrument` / `Quote`**，转换函数归拥有该领域类型的层。
 
 ## SQLite schema
@@ -30,7 +30,7 @@ JSONL 只追加、不可变，是争议发生时的真值源。`store.py` 的 `*
 |---|---|---|
 | `intent_id` | TEXT PRIMARY KEY | UUID |
 | `status` | TEXT NOT NULL | Current state machine state |
-| `raw_intent_json` | TEXT NOT NULL | Full Intent serialized as JSON |
+| `raw_intent_json` | TEXT NOT NULL | Versioned request; v2 stores explicit legs, owner/task/run; v1 remains readable |
 | `created_at` | TEXT NOT NULL | ISO 8601 timestamp |
 | `updated_at` | TEXT NOT NULL | Last state transition |
 
@@ -108,6 +108,29 @@ The key makes replayed private-stream events idempotent while `client_order_id`,
 Replayed fills can enrich missing fee, PnL, settlement, and valuation data without creating duplicates.
 Conflicting values reject; a replay does not overwrite previously established execution facts.
 
+### Execution inventory, results and task state
+
+`src/persistence/execution.py` adds four tables without deleting or rewriting legacy execution rows:
+
+| Table | Key | Purpose |
+|---|---|---|
+| `execution_inventory` | `resource_key` | Stable owner/task, active native quantity/cost, separate dust quantity/cost, external baseline and pending/uncertain markers |
+| `execution_results` | `intent_id` | Final typed result replayed by submit, duplicate, query and recover |
+| `execution_admissions` | admission timestamp | Shared, durable frequency-limit history |
+| `task_states` | `(owner, task_id)` | L3 progress, pending request envelope and restart cursor; not a second position ledger |
+
+The resource key includes venue, network, configured public account identity, product account parameters, and asset identity: spot uses the base asset across quote pairs; perpetuals use the venue symbol. Ownership persists across process restarts and run IDs. Held or uncertain inventory, pending execution and dust prevent another task from acquiring the resource. Rejected requests and previews do not create phantom holdings.
+
+`finish_execution()` commits owned inventory/cost, spot fill PnL, the result and Intent terminal status together, clearing the finished request's pending ownership marker in that transaction. Existing quantities, cost, dust and business ownership remain intact. This also covers preflight rejection or local cancellation before any Leg exists. Audit append follows this SQLite transaction. `ExecutionPnlRow` carries staged PnL columns into this commit; calculation does not leave an open transaction between unrelated store operations.
+
+`StoreTransactionMixin` provides `store.transaction()` with `BEGIN IMMEDIATE`, nested savepoints and rollback on failure or cancellation. Public database operations use a reentrant coroutine lock, so an unrelated write on the same connection cannot commit a partial execution and readers cannot observe its intermediate state. Schema inspection and incremental migration share this transaction boundary, preventing simultaneous application startup from applying the same column migration twice. Existing CRUD calls commit normally; calls within an explicit transaction defer their commits to that scope.
+
+`execution_lock()` serializes submit/recover/cancel across processes using the same database; `task_lock(owner, task_id)` separately prevents duplicate L3 runners. These locks do not coordinate independent database copies or other machines that lack shared filesystem locking. Dry-run checks admission history without adding an admission.
+
+Inventory JSON includes explicit venue/product metadata. Exposure queries include current managed inventory and retained dust at cost, excluding its historical filled legs; older JSON without these fields obtains them from the persisted leg context. This is a cost-basis fallback, not a live market valuation.
+
+`qty_native` / `cost_usd` refer only to active strategy inventory; `dust_qty_native` / `dust_cost_usd` remain separate and keep the same owner. `RESIDUAL_DUST` is nonblocking for execution admission, but does not release this ownership. Actual orders/fills are the only source for inventory changes.
+
 ### `instruments` table
 
 Cached instruments from venue market APIs (TTL 24h), keyed by `(venue, network, market_type, venue_symbol)`. Rows preserve `settlement_asset`, `quantity_unit`, `contract_size`, `is_inverse` and `max_leverage`. Loads select the current network. Legacy instrument caches without sufficient contract metadata are rebuilt, rather than guessing COIN-M identity.
@@ -120,32 +143,20 @@ Point-in-time funding rate records for historical analysis and arbitrage backtes
 
 ### `hedged_positions` table
 
-Tracks delta-neutral positions opened by the funding arbitrage strategy. Links the long and short legs with entry/exit intents.
+Stores funding-arbitrage business lifecycle and links entry/exit Intents. Actual quantities, ownership and execution results are read from the L2 ledger; this table does not authorize an independent position or order.
 
 ### Cross-venue arbitrage tables
 
 `arbitrage_cycles` stores pair-level lifecycle and realized PnL, `arbitrage_cycle_legs`
 stores each execution attempt, and `arbitrage_fills` stores normalized fills. The latter
 has a unique `(venue, trade_id)` key so replayed private-stream events are idempotent.
-These tables store scalar rows only and do not import the arbitrage domain package.
+These tables store scalar rows only and do not import the arbitrage domain package. New cycles are marked `managed_by="coordinator"` and link the canonical L2 Intent IDs. A missing phase-specific Intent keeps a cycle visible as a blocker; only the exact incoming request for that cycle may pass initial admission before its own Intent is persisted. Historical execution rows remain readable. Unknown or manual-review legacy cycles remain admission blockers; terminal `REJECTED` cycles have no exposure and do not block.
 
-### `watch_candles` table
+### `market_candles` and legacy candle tables
 
-Shared OHLCV store for the price-watch daemon and the backtester — both replay the *same*
-persisted candle series through `CandleService` (see [Shared candle store](#shared-candle-store)). Each
-row is tagged with its bar `interval` (`5m`/`1h`/`4h`/`1d`), so every resolution is stored as a
-separate, never-mixed series.
+Price-watch, quant execution and backtesting share `CandleService` and `market_candles` through `CandleStoreMixin`. Each series has the complete key `(network, venue, market_type, venue_symbol, interval, source_interval, ts)`. Native candles use an empty source interval; derived candles retain the original interval. OHLCV columns describe the bar, and keyed upserts are idempotent.
 
-| Column | Type | Description |
-|---|---|---|
-| `asset` | TEXT | Base asset (e.g. "BTC") |
-| `venue` | TEXT | Exchange name (`hyperliquid` / `binance`) |
-| `interval` | TEXT | Bar resolution (`5m`, `1h`, `4h`, `1d`) |
-| `ts` | TEXT | ISO 8601 bar open time |
-| `open` / `high` / `low` / `close` | REAL | OHLC |
-| `volume` | REAL | Base volume |
-
-`UNIQUE(asset, venue, interval, ts)` — upserts are idempotent (`INSERT OR REPLACE`), indexed by `(asset, venue, interval)`.
+Legacy `watch_candles` and `derived_candles` remain intact. Their missing network/product/symbol identity is not inferred from the old asset label: explicit operator mapping copies rows into the qualified cache without overwriting newer rows. No automatic reassignment of historical mainnet/testnet or spot/perpetual data occurs.
 
 ## JSONL audit trail
 
@@ -162,7 +173,7 @@ Properties:
 - **Append-only** — once written, never modified
 - **One file per UTC day** — rotates at midnight
 - **Immutable** — full audit trail for dispute resolution
-- **Rebuildable** — SQLite can be regenerated from JSONL if corrupted
+- **Independent evidence** — useful for investigation; no complete automatic database reconstruction guarantee
 
 ## PersistenceStore API
 
@@ -198,6 +209,16 @@ class PersistenceStore:
     async def save_instrument_rows(self, rows: list[InstrumentRow]) -> int: ...
     async def load_instruments_by_query(self, *, base=None, venue=None, market_type=None) -> list[InstrumentRow]: ...
 
+    # Shared execution facts and stable task progress
+    async def get_execution_inventory(self, resource_key) -> InventoryRow | None: ...
+    async def get_execution_result(self, intent_id) -> dict | None: ...
+    async def list_owned_intents(self, owner, task_id) -> list[IntentRow]: ...
+    async def get_task_state(self, owner, task_id) -> dict | None: ...
+    async def save_task_state(self, owner, task_id, state) -> None: ...
+
+    # Read admission blockers without changing business or execution state
+    async def list_execution_blocking_arbitrage_cycles(self) -> list[dict]: ...
+
     # Funding rate snapshots
     async def insert_funding_snapshot(self, ...) -> None: ...
     async def get_latest_funding_rates(self) -> list[dict]: ...
@@ -209,8 +230,7 @@ class PersistenceStore:
 
 ## Shared candle store
 
-The price-watch daemon and the backtester both read `watch_candles` through `CandleService`
-(`src/strategy/candles.py`), so a watch run and a backtest never fetch the same history twice.
+Price-watch, quant execution and backtesting read identity-qualified `market_candles` through `CandleService` (`src/market/candles.py`). Matching series reuse saved history; different networks, products, symbols or source intervals never share an implicit cache identity.
 
 - **Incremental fill** — on each cycle the service reads the store and fetches only the missing
   tail; it never re-downloads a window it already holds.

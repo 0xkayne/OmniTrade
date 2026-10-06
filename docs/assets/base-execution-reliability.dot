@@ -1,16 +1,25 @@
 digraph execution_reliability {
   graph [rankdir=TB, fontname="Helvetica", label="Execution reliability", labelloc=t];
   node [shape=box, fontname="Helvetica"];
-  entry [label="Orchestrator\nexecution lock / duplicate / unfinished intent"];
+  callers [label="L3 funding / spread / quant / oneFill\nIntent v2 legs + owner / task / run"];
+  entry [label="Orchestrator\nshared execution lock / duplicate / legacy blockers"];
   planner [label="Planner + Validator + RiskValidator\nQuote freshness / depth / budgets"];
+  inventory [label="ExecutionInventory\nexclusive owner / fresh account baseline"];
+  publish [label="Finalize SQLite transaction\nresult + active inventory / cost + separate dust"];
+  dust [label="RESIDUAL_DUST\nnormal spot close only / retains owner"];
   executor [label="Executor\nLegProtection / fixed reference / sequential orders"];
   reconciler [label="Reconciler\nsettle original -> restore opening baseline"];
   manager [label="LegOrderManager\npersist -> send once -> confirm / cancel"];
   exchange [label="BaseExchange / BinanceExchange / CCXTExchange\nOrderCapabilities / OrderRequest / OrderSnapshot"];
-  store [shape=cylinder, label="PersistenceStore\nLegRow / OrderRow / audit"];
+  store [shape=cylinder, label="PersistenceStore\nLegRow / OrderRow / fills / owners\nresults / durable risk / audit"];
   metrics [label="MetricsEmitter"];
   manual [label="ROLLED_BACK_FAILED\nverify facts -> manual acknowledgement"];
-  entry -> planner -> executor;
+  callers -> entry -> planner -> inventory -> executor;
+  inventory -> store [label="claim before send"];
+  executor -> publish [label="confirmed fill / close"];
+  reconciler -> publish [label="confirmed compensation"];
+  publish -> store [label="atomic result + position"];
+  publish -> dust [label="known untradeable residue"];
   executor -> reconciler [label="partial or unknown"];
   executor -> manual [label="close incomplete / ambiguous; never reopen"];
   executor -> manager;

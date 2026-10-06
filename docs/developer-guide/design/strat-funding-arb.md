@@ -2,8 +2,8 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-11
-applies_to: src/strategy/funding_arb/ and onefill arb commands
+updated: 2026-10-04
+applies_to: src/arbitrage/funding/ and omnitrade-arb funding commands
 ---
 
 # 资金费率套利
@@ -167,118 +167,95 @@ Funding rate 是 premium 的滞后表示。Premium index 才是实时信号。�
 | 强制平仓潮 | 0.5-2.0% | 几分钟 | 每月数次 |
 | 极端波动 | 1.0-5.0% | 数分钟到数小时 | 每季度 |
 
-## 7. 实现
+## 7. 实现与执行边界
 
-代码在 `src/strategy/funding_arb/`，数据流：
+资金费率套利属于 L3 的 `src/arbitrage/funding/`，通过 `omnitrade-arb funding` 启动。
+扫描可以直接读取 L1 的市场组件；真实交易通过注入的 L2 `Orchestrator` 完成。
 
 <figure markdown="span">
-  <img src="../../../assets/strat-funding-arb.svg" alt="strat-funding-arb" width="100%">
+  <img src="../../../assets/strat-funding-arb.svg" alt="Omnitrade 资金费率套利：扫描、等量对冲与公共执行内核" width="100%">
 </figure>
 
-（图源码 `docs/assets/strat-funding-arb.dot`，重新生成：`scripts/render_diagrams.sh strat-funding-arb`）
+图源码为 `docs/assets/strat-funding-arb.dot`，执行
+`scripts/render_diagrams.sh strat-funding-arb` 重新生成。
 
-**`run_loop` 与 `AutoArbRunner` 是两条不同的路径，这条区别是刻意的**：
-`run_loop` 是纯监控循环（`onefill arb scan`），只看不下单，单轮异常只告警不退出；
-真实下单只发生在 `AutoArbRunner` 经 `Orchestrator.submit()` 的路径上——
-策略层**不自己发单**，这一点与[策略框架](strat-framework.md) 开头的约束一致。
+### 7.1 扫描与收益判断
 
-### 7.1 扫描
+`FundingRateMonitor.scan_once(base_filter)` 负责配对、费率刷新、比较和快照保存：
 
-`FundingRateMonitor.scan_once(base_filter)`（`monitor.py`）：
+1. `PairMatcher` 选择同网络、同基础资产、不同交易所的可交易线性永续。
+2. `FundingRateCache` 刷新候选合约费率，`FundingRateComparator` 计算方向和成本后的预期收益。
+3. 将结果作为 `FundingSpread` 返回，并写入 `funding_rate_snapshots`。
 
-1. `PairMatcher.find_pairs(base_filter)` 给出同 base、两所均为 perp 且 `trading` 的
-   两两配对（`CrossVenuePair`）；无配对直接返回 `[]`。
-2. 按 `(venue, venue_symbol)` 去重收集全部 `Instrument`，交给
-   `FundingRateCache.refresh(...)` 批量刷费率。
-3. 从缓存取回每个 instrument 的费率条目，组成 `rates` 查找表。
-4. `FundingRateComparator.compare_all(pairs, rates)` 产出 `FundingSpread` 列表。
-5. 每个 instrument 写一行 `funding_rate_snapshots`（`onefill arb history` 读的就是这张表）。
+`FundingRateMonitor.run_loop` 只运行扫描。CLI 的 `scan` 命令负责展示结果，
+不会创建交易请求。
 
-`run_loop(interval_seconds)` 是不下单的纯监控循环：每轮 `scan_once`、记 top spread 与持仓数，
-单轮异常只告警不退出。
+比较器先排除同方向费率，再估算保守的 premium 收敛收益、较早结算的 funding 和双边交易成本。
+`spread = rate_b - rate_a`，正值对应做多 a、做空 b；负值对应相反方向。
+年化值仅用于展示与排序。缺失 premium 输入按零处理，模型此时只比较 funding 与成本。
+当前 funding 收益仅计入做多的一侧先结算的情况；空头先结算时按零估算。这是现有策略的
+保守筛选规则，不代表该侧实际不会收到资金费；完整结算现金流与 premium 数据接入需要独立设计。
+这些都是机会估算，实际执行数量、成交价格和持仓来自 L2 的执行事实。
 
-### 7.2 盈利模型：`FundingRateComparator`
+### 7.2 决策循环与数量
 
-`comparator.py` 是第 3–5 节模型的可执行版本。`compute_net_return(...)` 的五步：
+`AutoArbRunner` 每轮先修复 L2 已完成而业务记录尚未写入的持仓，再检查退出条件，最后寻找新机会。
+运行期间持有共享账本的资金费率程序锁，防止不同进程以重叠的基础资产过滤条件重复推进业务。
 
-1. **方向门**——两个费率为同号（都正或都负）时直接返回 `is_profitable=False`。
-   没有跨所背离就没有均值回归可赌，这一条对应第 5 节的条件 1。
-2. **收敛收益**——`convergence_pnl = (|premium_a| + |premium_b|) * 0.5`。
-   只算一半，是刻意的保守假设（不指望完全回归）。
-3. **收取的 funding**——只取**先结算的那个 venue**（由 `_funding_hours(next_funding_time, now)`
-   的较小值定出 `venue_first`），且取费率绝对值较小一侧的费率。依据是第 2 节的时序风险：
-   提前平仓时后结算的一边拿不到钱。`next_funding_time` 缺失或已过期时回退按 8 小时算。
-4. **成本**——`fee_cost_pct = (taker_fee_a + taker_fee_b) * 2 * 100`，即双边各两笔、
-   共 4 次 taker；`slippage_cost_pct` 为两侧滑点之和。
-5. **净额**——`net = convergence + funding - costs`，`is_profitable = net > 0`。
-   `net_annual_pct` 按最短结算周期年化，**仅用于展示与排序**，不参与判定。
+退出检查仅处理 `base_filter` 范围内的持仓，使用网络、原生合约及结算资产均匹配的最新 spread。
+候选消失、预期收益不再为正、盈利方向与原持仓相反，或费率差小于 `exit_spread_pct` 时请求平仓。
+当一轮没有任何扫描结果时保留现有持仓，等待后续扫描，不把数据缺失当成成功退出。
+入场仍受 `min_spread_pct`、
+`max_positions` 和同基础资产已有持仓的限制。
 
-`compare(pair, ...)` 接上单个配对的输入产出 `FundingSpread`：`spread = rate_b - rate_a`；
-`signal` 在可盈利且 `abs(spread) * 100 > min_spread_pct` 时给出方向——`spread > 0` 说明
-a 所费率高，做空 a / 做多 b（`open_long_a_short_b`），否则 `open_short_a_long_b`。
-`compare_all` 跑完所有配对后按「可盈利优先，其次年化净收益降序」排序。
+开仓不再将总美元金额简单地平均分配给交易所。`match_arb_quantity` 在双方数量步长对应的
+共同基础资产数量网格上向下取整，并考虑原生合约乘数。使用当前报价与 0.5% 价格保护范围
+计算每腿预算，保证所选数量不超过任一腿的预算；共同数量不足最小数量或名义金额时拒绝。
 
-`premium_a`/`premium_b` 由 `compare_all` 从费率缓存条目的 `premium_pct` 字段取；
-缓存没提供该字段时默认 0，此时收敛收益为 0，模型退化成只看 funding 与成本。
+同一基础资产在两所价格不同时，两腿的美元价值可以不同，基础资产敞口必须相等。
+执行请求使用 `Intent.from_legs` 和精确的 `quantity_native`，L2 会再次校验行情、数量、
+持仓和执行保护条件。
 
-### 7.3 决策循环：`AutoArbRunner`
+### 7.3 交易请求与结果
 
-`runner.py`，参数 `ArbConfig`（由 `onefill arb run` 的旗标填充）：`min_spread_pct`、
-`exit_spread_pct`、`notional_per_leg`、`max_positions`、`interval_seconds`、`dry_run`。
+| 操作 | L3 提交的内容 | 业务状态变更条件 |
+|---|---|---|
+| 开仓 | 已解析的两个 `Instrument`、相反方向、匹配的原生数量、`position_effect="open"` | 仅 `ALL_FILLED` 才登记 `OPEN` |
+| 平仓 | 从 L2 所有权账本读取实际持仓，提交对应减仓数量及 `position_effect="close"` | 仅 `ALL_FILLED` 才登记 `CLOSED` |
+| 预演 | `ArbConfig.dry_run=True` 时仅记录决策 | 不发送交易请求，不生成真实持仓 |
 
-`_tick()` 分两阶段：
+拒绝、预演、补偿完成或未知结果都不会伪造已开仓。开仓失败由 L2 补偿回执行前基线；
+平仓失败保留已减少的数量并遵守公共阻断规则，不能通过反向开仓恢复旧仓位。
 
-**阶段 1 — 检查已有仓是否该平。** 对每个 `OPEN` 持仓，`_find_spread` 找同 base 的最新 spread，
-`_should_close` 在两种情况下返回真：
+所有请求使用 `owner="arbitrage.funding"`，任务标识由网络、基础资产和交易所组合组成，
+不随进程重启变化。业务持仓保存 L2 Intent 与腿的引用，不另建订单发送、成交确认或补偿机制。
 
-- 找不到对应 spread → 该配对已不可交易（不再是 `trading`，或不在当前配对里）；
-- `spread.is_profitable` 为假 → 价差扣掉成本后不再值得持有。
+### 7.4 持仓记录与重启
 
-**阶段 2 — 找新仓。** 逐条遍历 spreads，依次过滤：`signal == "none"` 跳过；
-同 base 已有持仓跳过；已达 `max_positions` 停止；`abs(spread) * 100 < min_spread_pct` 跳过；
-`_should_open` 要求 `spread.is_profitable`。
+`HedgedPositionManager` 管理 `hedged_positions` 中的业务记录：
 
-注意**阈值在两个地方**：`build_arb_scanner` 用默认参数构造 `FundingRateComparator()`
-（`min_spread_pct=0.0`），所以 comparator 的 `signal` 几乎总是给出方向；
-真正生效的门槛是 `ArbConfig.min_spread_pct`（`--min-spread`，默认 0.01），在 `_tick` 里判断。
+- 方向按实际多头和空头交易所记录，包括反向信号。
+- 从已持久化的 L2 执行上下文重建完整 `Instrument`，保留网络、原生符号、结算资产和数量单位。
+- 开仓已成功但业务写入中断时，从相同任务的已完成执行和所有权账本恢复关联，不重复开仓。
+- 平仓已成功但业务写入中断时，按确定的关闭 Intent 关联修复业务状态。
+- 旧记录缺少执行上下文，或所有权数量仍有未知状态时，要求显式恢复；不能猜测网络、合约或数量。
+- 恢复开仓关联前核对真实合约、多空方向及匹配的基础资产数量；单腿缺失、零数量、未完成请求、
+  不确定库存或残余 dust 均要求显式恢复，不能仅凭历史 `ALL_FILLED` 重建成功持仓。
 
-### 7.4 开仓与平仓
+订单、成交、费用、补偿和阻断的权威事实属于公共 L2 账本；资金费率快照与持仓周期属于本功能。
+`omnitrade-arb funding positions` 展示业务持仓，公共执行管理通过
+`omnitrade-quant onefill` 查询和恢复相关 Intent。
 
-两条路径都构造 `Intent` 交给 `Orchestrator.submit`——套利层**不直接发单**，
-仍然走执行内核的先落盘后发单、失败回滚那一套（见[协调流程](base-coordination-pipeline.md)）。
+## 8. 实现位置与验证
 
-开仓 `_open_position(spread)`：由 `signal` 决定哪一所做多哪一所做空，构造一个
-`total_notional_usd = notional_per_leg * 2`、`split` 两所各 0.5、`leverage=1` 的 perp Intent，
-并用 `LegConfig` 把两条腿分别覆盖为 `side="buy"` 与 `side="sell"`（见[产品与领域约束](sys-product-requirements.md)
-的逐腿覆盖规则）。提交成功后 `HedgedPositionManager.record_open(...)` 记一行持仓。
-
-平仓 `_close_position(pos)`：构造方向相反的 Intent（两腿 side 对调），成功后 `record_close`。
-
-两处都按 `result["status"]` 判断：开仓接受 `ALL_FILLED` / `DRY_RUN` / `REJECTED`，
-平仓接受 `ALL_FILLED` / `ROLLED_BACK`；其余状态只记错误日志。
-
-`dry_run=True` 时两个方法都只写日志就返回，不发单；`run()` 的循环是
-`_tick()` → 睡 `interval_seconds` → 重复，捕获 `asyncio.CancelledError` 后退出。
-
-### 7.5 持仓台账：`HedgedPositionManager`
-
-`position_manager.py`，状态存在 `hedged_positions` 表：
-
-- `record_open(pair, notional_per_leg, intent_id, leg_long_id, leg_short_id, rate_a, rate_b)`
-  ——生成 `hp-<12位>` 的 `position_id`，写一行 `OPEN`，返回该 id；
-- `record_close(position_id, intent_close_id)` ——置为已平，记下平仓的 intent；
-- `get_open_positions()` ——读回所有未平仓，并**重建** `CrossVenuePair`
-  （从存的 `venue_long`/`venue_short`/`symbol_*` 字段拼出最小 `Instrument`）。
-  重建出的 `Instrument` 只带 `venue`/`market_type`/`base`/`quote`/`venue_symbol`，
-  `network` 固定为 `testnet`，所以它**只够用来标识配对，不能拿来下单或取行情**。
-
-`onefill arb positions` 读的就是这张表。
-
-## 8. 模块位置
-
-| 文件 | 内容 |
+| 位置 | 职责 |
 |---|---|
-| `src/strategy/funding_arb/monitor.py` | `FundingRateMonitor`（扫描 + 落快照） |
-| `src/strategy/funding_arb/comparator.py` | `FundingRateComparator`、`FundingSpread`、`NetReturn`（盈利模型） |
-| `src/strategy/funding_arb/runner.py` | `AutoArbRunner`、`ArbConfig`（决策循环） |
-| `src/strategy/funding_arb/position_manager.py` | `HedgedPositionManager`、`HedgedPosition` |
+| `src/arbitrage/funding/monitor.py` | 扫描、费率刷新、比较与快照保存 |
+| `src/arbitrage/funding/comparator.py` | 机会方向、收益和成本估算 |
+| `src/arbitrage/funding/runner.py` | 入场退出决策、构造 L2 请求 |
+| `src/arbitrage/funding/position_manager.py` | 业务持仓关联及重启修复 |
+| `src/arbitrage/sizing.py` | 线性永续的共同数量网格和预算匹配 |
+
+`tests/arbitrage/funding/` 验证结果到业务状态的映射、实际所有权平仓、方向以及业务写入中断后的恢复；
+`tests/arbitrage/test_sizing.py` 验证异价、不同原生乘数、最小交易量和反向合约拒绝。
+公共执行可靠性由 `tests/coordinator/` 验证。

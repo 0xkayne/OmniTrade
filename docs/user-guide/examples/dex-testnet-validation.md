@@ -2,8 +2,8 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-29
-applies_to: tests/e2e/test_dex_testnet.py, tests/e2e/dex_testnet_runner.py, tests/conftest.py and src/arbitrage/canary.py
+updated: 2026-10-04
+applies_to: tests/e2e/test_dex_testnet.py, tests/e2e/dex_testnet_runner.py, tests/conftest.py and src/arbitrage/spread/canary.py
 ---
 
 # Arcus / Hyperliquid 测试网验证
@@ -13,7 +13,7 @@ applies_to: tests/e2e/test_dex_testnet.py, tests/e2e/dex_testnet_runner.py, test
 通过；每次验证以该次输出目录中的报告和订单证据为准。
 
 本套件覆盖 Arcus 永续、Hyperliquid 永续与现货，以及 Arcus / Hyperliquid 双向永续
-Canary。Binance 的验证入口见 [CLI Reference](../cli/index.md#onefill-binance-smoke)。
+Canary。Binance 的验证入口见 [CLI Reference](../cli/index.md#omnitrade-quant-onefill-binance-smoke)。
 
 ## 准备与只读运行
 
@@ -150,7 +150,7 @@ Arcus 和 Hyperliquid 适配器提供 `fetch_order_account`、`fetch_order_posit
 Hyperliquid 会识别单资产、DEX abstraction、统一账户和 portfolio 模式。
 普通 Coordinator 的永续执行仍要求单向持仓、单资产账户；统一账户等模式会被拒绝。
 本套件直接验证适配器、`LegOrderManager` 和 `TestnetCanary` 的低层路径，不能据此
-宣称普通 `onefill order` / `submit_intent` 已支持所有账户模式或完整产品组合。
+宣称普通 `omnitrade-quant onefill order` / `submit_intent` 已支持所有账户模式或完整产品组合。
 
 实现边界见[交易所层](../../developer-guide/design/base-exchange-layer.md)和
 [跨所套利](../../developer-guide/design/strat-cross-venue-arb.md)。

@@ -2,13 +2,13 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-30
+updated: 2026-10-04
 applies_to: documentation entry point
 ---
 
 # Omnitrade 文档
 
-Omnitrade（CLI 名称 `onefill`）是一个多交易所协调执行引擎，同时提供资金费率套利、价格监控、回测和交易台账能力。
+Omnitrade 提供套利、价格监控与 Telegram、交易日志、量化执行与回测四个独立应用。四个 CLI 为 `omnitrade-arb`、`omnitrade-watch`、`omnitrade-journal` 和 `omnitrade-quant`；oneFill 是量化应用的手工执行功能。
 
 ## 从这里开始
 

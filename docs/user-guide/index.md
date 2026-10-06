@@ -2,8 +2,8 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-29
-applies_to: onefill CLI users
+updated: 2026-10-04
+applies_to: Omnitrade CLI users
 ---
 
 # User Guide

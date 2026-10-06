@@ -2,7 +2,7 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-30
+updated: 2026-10-04
 applies_to: config/secrets.testnet.yaml, config/secrets.mainnet.yaml, testnet adapters
 ---
 
@@ -164,7 +164,7 @@ hyperliquid:
 
 同一网络凭据交给三个固定产品客户端；公开行情成功仅代表公共连接正常。Spot、USDⓈ-M、
 COIN-M 的私有账户与权限分别验证，不能用一个账户查询通过推断其他产品有交易权限。
-可用 `onefill binance-smoke --family usdm --account --json` 做只读账户检查。
+可用 `omnitrade-quant onefill binance-smoke --family usdm --account --json` 做只读账户检查。
 
 
 完整的产品和 endpoint 矩阵见 [Binance API Integration Reference](../../reference/binance-api-reference.md)。
@@ -230,7 +230,7 @@ chmod 600 config/secrets.testnet.yaml
 只读检查固定读取测试网凭据，不会发送订单：
 
 ```bash
-uv run --locked onefill arb testnet-smoke \
+uv run --locked omnitrade-arb spread testnet-smoke \
   --venues arcus,hyperliquid,binance --symbol BTC --market perp --account --json
 ```
 
@@ -246,7 +246,7 @@ smoke 是否尝试账户查询以其凭据门控为准。缺少密钥仍可读�
 跨所测试网 Canary 必须显式传入确认词；它只执行一个小额开平周期：
 
 ```bash
-uv run --locked onefill arb testnet-canary \
+uv run --locked omnitrade-arb spread testnet-canary \
   --venue-a arcus --venue-b hyperliquid --base BTC --quantity 0.0001 \
   --max-notional-usd 25 --confirm TESTNET_CANARY --json
 ```

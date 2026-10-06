@@ -2,8 +2,8 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-10
-applies_to: src/strategy/funding_arb/
+updated: 2026-10-04
+applies_to: src/arbitrage/funding/
 ---
 
 # Funding Arbitrage Strategy
@@ -14,24 +14,24 @@ position lifecycle management. The model and its rationale are in
 
 ## FundingRateComparator
 
-::: src.strategy.funding_arb.comparator
+::: src.arbitrage.funding.comparator
     options:
       show_root_heading: false
 
 ## FundingRateMonitor
 
-::: src.strategy.funding_arb.monitor
+::: src.arbitrage.funding.monitor
     options:
       show_root_heading: false
 
 ## HedgedPositionManager
 
-::: src.strategy.funding_arb.position_manager
+::: src.arbitrage.funding.position_manager
     options:
       show_root_heading: false
 
 ## AutoArbRunner
 
-::: src.strategy.funding_arb.runner
+::: src.arbitrage.funding.runner
     options:
       show_root_heading: false

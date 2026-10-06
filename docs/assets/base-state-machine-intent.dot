@@ -20,6 +20,7 @@ digraph base_state_machine_intent {
   rejected  [label="REJECTED\n终态", fillcolor="#e8f1ff", color="#3264a8"];
   dryrun [label="DRY_RUN\n预览终态", fillcolor="#e8f1ff", color="#3264a8"];
   allfilled [label="ALL_FILLED\n终态", fillcolor="#eaf7ed", color="#3c7a4a", penwidth=2];
+  dust [label="RESIDUAL_DUST\n仅正常现货减仓 · 非阻断\n保留独立 dust 数量 / 成本 / 所有权", fillcolor="#fff3df", color="#a66a14"];
   partial   [label="PARTIAL_FILLED"];
   timeout   [label="EXECUTE_TIMEOUT", fillcolor="#fff3df", color="#a66a14"];
   rolling   [label="ROLLING_BACK"];
@@ -30,6 +31,7 @@ digraph base_state_machine_intent {
 
   start -> pending;
   pending   -> validated [label="plan 与校验通过"];
+  pending -> dust [label="整仓低于实际可交易门槛\n无订单发送", color="#a66a14"];
   pending -> dryrun [label="预览完成"];
   pending -> rolling [label="显式恢复", style=dashed];
   validated -> rolling [label="显式恢复", style=dashed];
@@ -40,6 +42,9 @@ digraph base_state_machine_intent {
   validated -> executing;
   validated -> rejected;
   executing -> allfilled [label="每条腿都在容差内成交"];
+  executing -> dust [label="事实已知，仅剩不可交易残余", color="#a66a14"];
+  partial -> dust [label="正常现货减仓确认", style=dashed, color="#a66a14"];
+  timeout -> dust [label="最终事实确认", style=dashed, color="#a66a14"];
   executing -> partial   [label="部分成交"];
   executing -> timeout;
 
@@ -53,6 +58,6 @@ digraph base_state_machine_intent {
   rolling -> rolled  [label="补偿恢复原仓位基线"];
   rolling -> failed  [label="补偿失败"];
 
-  failed -> resolved [label="onefill ack\n订单终结 + 仓位核对通过",
+  failed -> resolved [label="omnitrade-quant onefill ack\n订单终结 + 仓位核对通过",
                       style=bold, color="#b3261e", fontcolor="#b3261e"];
 }

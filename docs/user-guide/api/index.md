@@ -2,13 +2,13 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-30
+updated: 2026-10-04
 applies_to: src/cli/agent_api.py
 ---
 
 # API
 
-Omnitrade exposes two externally usable interfaces: the `onefill` CLI, and a single Python entry
+Omnitrade exposes four CLI applications and the legacy oneFill Python entry
 point, `src.cli.agent_api.submit_intent_from_dict`. There is **no** HTTP / REST API — nothing in
 the repository serves one.
 
@@ -77,7 +77,8 @@ one-way positions, and single-asset margin.
 
 ## Keyword arguments
 
-All arguments below are optional. Default paths are relative to the working directory:
+All arguments below are optional. Omitted paths use `src.cli.runtime.configure_runtime()`;
+without an explicit profile they resolve from the working directory:
 
 | Argument | Default |
 |---|---|
@@ -85,7 +86,7 @@ All arguments below are optional. Default paths are relative to the working dire
 | `exchanges_config_path` | `config/exchanges.yaml` |
 | `secrets_config_path` | `None` — select `secrets.<network>.yaml` beside `exchanges_config_path` |
 | `target_network` | `None` — use each venue’s `default_network`, falling back to `testnet` |
-| `sqlite_path` | `data/onefill.db` |
+| `sqlite_path` | Profile database, otherwise `data/omnitrade.db`; detected old ledger requires explicit selection |
 | `jsonl_dir` | `logs/` |
 
 `target_network` accepts `NetworkType.TESTNET` or `NetworkType.MAINNET` and selects both
@@ -103,6 +104,7 @@ legs and an aggregate display; API dry runs retain `plan`. Branch on `status`:
 |---|---|---|---|
 | `DRY_RUN` | — | Planned and validated only; no orders sent | `plan` |
 | `ALL_FILLED` | 0 | Every leg filled within tolerances | `legs`, `execution_time_s` |
+| `RESIDUAL_DUST` | 0 | Confirmed normal spot exit with untradeable remainder retained separately | `legs` |
 | `REJECTED` | 2 | Plan, validation or risk check failed; no orders sent | `reason`, plus `rejected_venues`, `validation_failures` or `risk_failures` |
 | `ROLLED_BACK` | 3 | Partial opening fill compensated back to its recorded baseline | `legs`, `reconciliation` |
 | `ROLLED_BACK_FAILED` | 4 | Unresolved opening/closing execution; manual intervention required and further intents are blocked | `legs`, `reconciliation` |
@@ -119,7 +121,7 @@ Unsupported quote conversions reject. See [Binance integration](../../developer-
 
 Unlike the CLI, the function does **not** raise when an intent is rejected — the outcome is always
 in `status`. Once any intent reaches `ROLLED_BACK_FAILED`, later calls return `REJECTED` with a
-`reason` describing the block until an operator clears it with `onefill ack <intent-id>`. See
+`reason` describing the block until an operator clears it with `omnitrade-quant onefill ack <intent-id>`. See
 [Risk Controls](../configuration/risk-controls.md).
 
 ## Related

@@ -2,7 +2,7 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-29
+updated: 2026-10-04
 applies_to: src/coordinator/
 ---
 
@@ -14,11 +14,14 @@ applies_to: src/coordinator/
 
 ## Planner
 
+v2 从明确的 `IntentLeg` 生成计划，校验实际网络、账户、Instrument 与数量；旧请求保留
+金额拆分及逐腿覆盖。两种输入汇聚到相同的 `PlannedLeg`，下游不另建执行引擎。
+
 `planner.py` 解析 Instrument 与逐腿 product/side/leverage/contract_type/settlement_asset，获取 Quote，验证 freshness、盘口和点差，向下取整数量并计算深度 VWAP、taker 手续费与不利价格偏差成本。阈值在腿级和 Intent 总额级检查。固定参考价、报价来源、原生数量与持仓基线进入 PlannedLeg。币本位数量按张数和合约面值规划，参见 [Binance 接入](base-binance-integration.md)。
 
 ## Validator 与 RiskValidator
 
-`validator.py` 校验交易规则、余额、数量和杠杆；`risk.py` 检查单笔金额、亏损、venue 敞口及速率。两阶段不发送交易。Executor 发单预检还会确认能力、报价与拆单规则，不能把预先校验当作永久有效。
+`validator.py` 校验交易规则、余额、数量和杠杆；`risk.py` 检查单笔金额、亏损、venue 敞口及速率。频率计数存于共享 SQLite，重启不会清空。两阶段不发送交易。Executor 发单预检还会确认能力、报价与拆单规则，不能把预先校验当作永久有效。
 
 ## Executor
 
@@ -34,7 +37,8 @@ applies_to: src/coordinator/
 
 ## Orchestrator 与恢复
 
-`submit` 获取数据库执行锁并检查重复和未完成 Intent。dry-run 完成规划、验证、风险检查，记录 `DRY_RUN` 终态而不发单。Executor 预检拒绝进入 `REJECTED`，全部成功进入 `ALL_FILLED`，其余进入协调。
+`submit` 获取数据库执行锁并检查重复和未完成 Intent。dry-run 完成规划、验证、风险检查，记录 `DRY_RUN` 终态而不发单。Executor 预检拒绝进入 `REJECTED`，全部成功进入 `ALL_FILLED`，正常已确认的现货关闭仅剩不可交易数量时返回 `RESIDUAL_DUST`；其余进入协调。
+库存归属、成本、dust 与统一结果在同一 SQLite 事务中落盘，避免终态与库存不一致。
 
 `recover` 对中断 Intent 从持久化上下文恢复，按开平仓语义查询并恢复基线，不重新开仓；不能自动重试阻断终态。`refresh_status` 只读交易所证据，不撤单或补偿；`acknowledge` 在人工调用时核实订单终结与实际持仓后才解除阻断。执行锁阻止恢复与仍在运行的提交互相竞争。
 

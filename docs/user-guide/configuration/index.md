@@ -2,7 +2,7 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-30
+updated: 2026-10-04
 applies_to: config/exchanges.yaml, config/secrets*.yaml, config/risk.yaml, config/watchlist.yaml, config/arbitrage.yaml
 ---
 
@@ -75,12 +75,12 @@ exchanges:
 
 ### Switching networks
 
-Set `default_network` to `testnet` or `mainnet`. You can override at runtime with `--network testnet` or `--network mainnet` on the `onefill order` command.
+Set `default_network` to `testnet` or `mainnet`. You can override at runtime with `--network testnet` or `--network mainnet` on the `omnitrade-quant onefill order` command.
 
 网络选择同时决定地址和凭据文件：显式 `--network` / Python `target_network` 优先，
 未指定时使用各交易所的 `default_network`，该字段也未配置时使用 `testnet`。各交易所
 可以采用不同默认网络；此时分别从对应网络文件读取该交易所的凭据。
-`arb testnet-smoke` 和 `arb testnet-canary` 固定使用测试网及测试网凭据。
+`omnitrade-arb spread testnet-smoke` 和 `omnitrade-arb spread testnet-canary` 固定使用测试网及测试网凭据。
 
 Binance 的产品、Legacy Testnet、Demo Trading endpoint 和 CCXT 映射见 [Binance API Integration Reference](../../reference/binance-api-reference.md)。
 `default_network: testnet` 对 Binance 固定启用 ccxt 的 `enable_demo_trading(True)`，
@@ -220,3 +220,35 @@ arbitrage:
 ```
 
 完整的状态机、成本模型和上线验收顺序见[跨交易所价差套利设计](../../developer-guide/design/strat-cross-venue-arb.md)。
+
+## Shared application runtime
+
+All four applications accept `--config PATH` before their subcommand, or read
+`OMNITRADE_CONFIG`. `config/runtime.example.yaml` defines the shared profile:
+
+```yaml
+exchanges: exchanges.yaml
+database: ../data/onefill.db
+audit: ../logs
+risk: risk.yaml
+watchlist: watchlist.yaml
+```
+
+A supplied profile must explicitly set `database`; its paths resolve relative to the
+profile file. The old database filename is intentional
+for an upgrade: preserve existing execution IDs, inventory and blocking state.
+For a new installation, choose a new database explicitly. Without a profile the
+fresh-install default is `data/omnitrade.db`; a detected old default ledger prevents
+silent use of a new empty one.
+
+Use the same profile and database for every program trading the same accounts.
+Each exchange entry may set `account_id` to a stable, nonsecret account label;
+the default is `default`. Keep the label stable across restarts and distinct when
+configuring another account. Saved execution identities are checked against the
+active network/account before recovery. Different database files do not coordinate
+locks, holdings or risk counters.
+
+The first live quant task is configured separately with `config/quant.example.yaml`.
+Execution and network are selected explicitly on the command line, never enabled
+by that strategy file. Telegram continues to use the shared secrets file beside
+the exchange configuration.

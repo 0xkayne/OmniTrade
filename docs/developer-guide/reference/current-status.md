@@ -2,69 +2,54 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-29
-applies_to: src/, tests/, config/ and onefill CLI
+updated: 2026-10-04
+applies_to: src/, tests/, config/ and the four Omnitrade CLI applications
 ---
 
 # 当前实现状态
 
-本文档是当前代码状态的简短快照，不是开发计划。功能变更后应重新核对源码和测试，并直接更新本文件；旧快照不保留为规范。
+Omnitrade 的四个独立程序是 `omnitrade-arb`、`omnitrade-watch`、`omnitrade-journal` 和
+`omnitrade-quant`。旧 `onefill` 程序已移除，oneFill 保留为量化入口的子功能。
+命令和参数见 [CLI Reference](../../user-guide/cli/index.md)，架构见
+[系统架构](../design/sys-architecture.md)。
 
-## 已实现入口
+## 已实现能力
 
-`onefill` 当前包含以下顶层命令：
+- 套利：`funding` 扫描、自动开平仓、持仓及历史；`spread` 只读检查和受保护的测试网周期。
+  两者使用公共 L2，不再有独立价差下单或补齐执行链路；自动对冲限跨所同标的线性永续。
+- 监控：价格信号预览、Telegram 通知与订阅；`/log` 注入日志服务，无交易权限。
+- 日志：人工记录、查询、导出；不自动复制执行审计为人工交易。
+- 量化：`pair_band` 现货做多执行、预演、回测和 oneFill。默认预演，真实运行显式
+  `--execute`；主网额外显式选择网络。回测按全局时间推进、下一根开盘模拟成交并反馈组合。
+- 执行内核：v2 显式多腿请求、统一执行结果、稳定业务归属、持久化频率控制、共享锁与
+  整库阻断、订单确认和恢复；旧 Intent 请求兼容解码。
+- 现货库存：成交及基础币费用驱动实际归属和成本，减仓不使用 reduceOnly；可确认的正常
+  退出 dust 单独保留，不阻断原任务，也不自动合并到下一轮库存。
+- 行情：`src/market/` 提供中性的 K 线、Bar 和时间上下文，缓存包含完整市场身份；
+  历史无身份缓存只经显式映射导入，原表保留。
 
-- 核心执行：`order`、`query`、`status`、`binance-smoke`、`list-intents`、`cancel`、`ack`、`recover`、`venues`、`instruments`
-- 资金费率套利：`arb scan`、`arb run`、`arb positions`、`arb history`、`arb testnet-smoke`、`arb testnet-canary`
-- 价格监控：`watch run`、`watch backfill`
-- 交易台账：`trades record`、`trades list`、`trades export`
-- 回测：`backtest run`
+四个 L3 模块独立存在于 `arbitrage`、`price_watch`、`trade_log`、`strategy`；目录与允许
+依赖边见[目录规范](../standards/directory-structure.md)。真实订单动作统一经过 `coordinator`。
+运行配置、连接和关闭由 `src/cli/` 装配；同一账户集合必须使用同一配置和账本。
 
-命令参数和退出码以 [CLI Reference](api/cli.md) 与 `src/cli/main.py` 为准。
-
-## 已实现模块
-
-目录层级与依赖方向见 [代码目录结构规范](../standards/directory-structure.md)。
-
-- `src/cli/`：Typer 命令、`bootstrap` 装配和程序化 Intent 入口；`config.py` 统一按网络加载 `secrets.testnet.yaml` / `secrets.mainnet.yaml`，公共 Telegram 凭据保留在 `secrets.yaml`，网络与凭据不跨环境回退；`arb testnet-smoke` 支持 Arcus、Hyperliquid、Binance 的只读测试网市场/盘口检查和可选账户查询；`arb testnet-canary` 受确认串、空仓无挂单基线、IOC、client ID、固定价格保护和每笔名义金额门控，只有最终仓位为零且无挂单才记为关闭。
-- `src/coordinator/`：Intent 规划、校验、风险校验、固定价格保护、顺序拆单、幂等订单确认和失败回滚；显式恢复中断 Intent。
-- `src/market/`：Asset、Instrument、NetworkType、Quote、InstrumentRegistry 和行情获取。
-- `src/arbitrage/`：Arcus、Hyperliquid、Binance 三家之间的永续合约配对归一化、深度 VWAP、净价差评估、并发机会扫描、机会级风控、周期状态机、离线模拟、测试网门控的 `HedgedExecutor`、单周期 `TestnetCanary` 和重启恢复决策。默认仍为 dry-run；主网执行被拒绝。
-- `src/exchange/`：BaseExchange 抽象、Binance 现货/U本位/币本位永续的独立客户端路由、通用 CCXT 适配、Arcus native REST/WS 适配、`ExchangeFactory`、订单簿缓存和测试替身。Arcus 支持频道隔离、盘口序列断档重订阅、WS 重连及 client ID 查询；Arcus/Hyperliquid 均提供 typed 账户/仓位快照及订单/成交 WS 事件。Hyperliquid 统一账户等非单资产模式仍被普通 Coordinator 永续执行拒绝。
-- `src/persistence/`：SQLite 状态、JSONL 审计以及策略数据表；只读写行，不构造领域对象。
-- `src/strategy/`：框架（Strategy/注册表/K 线/MTF/watchlist）、`signals/`、`algos/`，
-  以及资金费率套利、价格监控、回测、交易台账四个功能域。
-- `src/observability/`：指标接口和结构化日志。
-
-`binance-smoke` 三产品分开只读检查；显式 `--allow-orders` 与预算才运行持久化开仓/补偿周期。
-Binance 订单能力的验证依据是离线测试，未执行真实 Demo 订单。
-2026-09-29 已使用空凭据读取 Binance Demo 三产品目录及 `BTC/USDT`、
-`BTC/USDT:USDT`、`BTC/USD:BTC` 的公开盘口；该检查不包含私有账户或成交验证。
-
-Binance 执行限定普通账户、单向持仓、单资产保证金；交割与币本位套利不在范围内。开平仓、原生数量和基线恢复见 [Binance 接入](../design/base-binance-integration.md)。
-
-## 验证入口与证据边界
-
-测试范围和收集数量以 `uv run --locked pytest --collect-only -q` 为准，网络测试需要外部交易所凭据和可用环境，不能作为默认本地验证条件。
-执行可靠性的故障注入、迁移和锁用例见[交易执行可靠性](../design/base-execution-reliability.md)。
-
-`tests/e2e/test_dex_testnet.py` 提供 Arcus / Hyperliquid 真实测试网套件，默认只读；
-显式 `--dex-testnet-trades` 才运行小额交易。目标 25 USD、每笔最高 100 USD、整轮最高
-5000 USD，固定中价 ±0.5% 价格保护，并保护已有仓位、订单和现货资产。每轮在 `/share`
-下创建独立数据库和报告，分别记录 `PASS`、`FAIL`、`BLOCKED`、`UNSUPPORTED`。
-WS 必须有真实关联事件，恢复回读只查询、不重发；低层覆盖不代表普通 Intent 全面支持。
-参数、场景和输出路径见[DEX 测试网验证](../../user-guide/examples/dex-testnet-validation.md)。
-
-测试源码和离线验证不是一次真实交易验收的结论。Arcus / Hyperliquid 账户数据公开可读，
-只读成功不证明签名权限；真实交易结果必须依据对应运行报告和订单证据判定。
-
-默认验证命令：
+## 验证入口与边界
 
 ```bash
-uv run --locked --extra dev --group docs pytest -m "not network"
-uv run --locked --extra dev --group docs mkdocs build --strict --site-dir /share/$USER/tmp/omnitrade-mkdocs-site
+scripts/verify.sh
+uv run --locked --extra dev --group docs pytest --collect-only -q
 ```
 
-## 不属于当前实现
+默认测试排除 `network`，覆盖未知订单、部分成交与补偿、重启恢复、归属冲突、任务互斥、
+费用和 dust、缓存迁移、策略成交反馈及四个 CLI 的装配。离线 Mock 不能证明真实撮合、
+网络延迟、签名权限或 NFS 部署环境的锁可靠性。
 
-未在源码、配置和测试中同时得到确认的未来 HTTP API、具体交易所 native adapter 能力、监控配置和 Agent SDK 产品化集成，不属于当前实现文档。跨交易所价差套利已具备离线协调、Arcus WS 事件恢复、测试网执行门控和周期持久化；主网实盘执行不属于当前实现。测试钱包和 API 凭据保存在仓库外的本地权限文件，不进入源码、配置示例或文档。
+真实测试网验证需要单独启用。`tests/e2e/test_dex_testnet.py` 默认只读，真实订单须显式
+`--dex-testnet-trades`，使用独立数据库和有预算限制的运行报告；见
+[DEX 测试网验证](../../user-guide/examples/dex-testnet-validation.md)。
+
+## 当前限制
+
+价差执行只支持测试网的单位乘数线性永续；自动套利不支持反向合约、多标的或同 venue 多腿。量化实盘仅现货
+做多。oneFill 仍支持既有反向永续能力，但 Binance 仅普通账户、单向持仓、单资产保证金。
+不存在 HTTP/RPC 执行服务，跨应用协调依赖共同账本；不同数据库不会自动合并归属和阻断。
+未知历史执行不能靠迁移自动解除阻断，人工处置需要可核对的订单与账户事实。
