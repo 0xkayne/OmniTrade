@@ -11,10 +11,19 @@ INTENT_STATES = [
     ("ROLLED_BACK_FAILED", "Unresolved execution or compensation — terminal, blocks further Intents"),
     ("RESOLVED_MANUAL", "Operator-acknowledged after ROLLED_BACK_FAILED — terminal, not blocking"),
     ("REJECTED", "Plan or validation rejected before any orders — terminal"),
+    ("RESIDUAL_DUST", "Confirmed spot close retains untradeable owned inventory"),
     ("DRY_RUN", "Preview completed without any orders — terminal"),
 ]
 
-TERMINAL_STATES = {"ALL_FILLED", "ROLLED_BACK", "ROLLED_BACK_FAILED", "RESOLVED_MANUAL", "REJECTED", "DRY_RUN"}
+TERMINAL_STATES = {
+    "ALL_FILLED",
+    "ROLLED_BACK",
+    "ROLLED_BACK_FAILED",
+    "RESOLVED_MANUAL",
+    "REJECTED",
+    "DRY_RUN",
+    "RESIDUAL_DUST",
+}
 BLOCKING_STATE = "ROLLED_BACK_FAILED"  # also referred to as NEEDS_MANUAL
 
 # Leg-level states
@@ -23,6 +32,7 @@ LEG_STATES = [
     ("SENT", "Order sent, awaiting fill"),
     ("UNKNOWN", "Submission or fill status is ambiguous; query before any further action"),
     ("FILLED", "Fully filled"),
+    ("RESIDUAL_DUST", "Known normal spot close retains untradeable owned inventory"),
     ("PARTIAL_FILLED", "Partially filled"),
     ("REJECTED", "Order rejected by venue"),
     ("TIMEOUT", "Fill polling timed out"),
@@ -34,17 +44,25 @@ LEG_STATES = [
 
 # Transition table: from_state -> set of allowed to_state values
 _TRANSITIONS: dict[str, set[str]] = {
-    "PENDING": {"VALIDATED", "REJECTED", "DRY_RUN", "ROLLING_BACK", "ROLLED_BACK_FAILED"},
+    "PENDING": {"VALIDATED", "REJECTED", "DRY_RUN", "RESIDUAL_DUST", "ROLLING_BACK", "ROLLED_BACK_FAILED"},
     "VALIDATED": {"EXECUTING", "REJECTED", "ROLLING_BACK", "ROLLED_BACK_FAILED"},
-    "EXECUTING": {"ALL_FILLED", "PARTIAL_FILLED", "EXECUTE_TIMEOUT", "ROLLING_BACK", "ROLLED_BACK_FAILED"},
-    "PARTIAL_FILLED": {"ROLLING_BACK", "ALL_FILLED", "ROLLED_BACK_FAILED"},
-    "EXECUTE_TIMEOUT": {"ROLLING_BACK", "ALL_FILLED", "ROLLED_BACK_FAILED"},
+    "EXECUTING": {
+        "ALL_FILLED",
+        "RESIDUAL_DUST",
+        "PARTIAL_FILLED",
+        "EXECUTE_TIMEOUT",
+        "ROLLING_BACK",
+        "ROLLED_BACK_FAILED",
+    },
+    "PARTIAL_FILLED": {"ROLLING_BACK", "ALL_FILLED", "RESIDUAL_DUST", "ROLLED_BACK_FAILED"},
+    "EXECUTE_TIMEOUT": {"ROLLING_BACK", "ALL_FILLED", "RESIDUAL_DUST", "ROLLED_BACK_FAILED"},
     "ROLLING_BACK": {"ROLLED_BACK", "ROLLED_BACK_FAILED"},
     # Terminal states — most have no outgoing transitions:
     "ALL_FILLED": set(),
+    "RESIDUAL_DUST": set(),
     "ROLLED_BACK": set(),
     # ROLLED_BACK_FAILED is terminal but blocking; the operator can ack it via
-    # `onefill ack` to transition it to RESOLVED_MANUAL and unblock the system.
+    # `omnitrade-quant onefill ack` transitions to RESOLVED_MANUAL and unblocks the system.
     "ROLLED_BACK_FAILED": {"RESOLVED_MANUAL"},
     "RESOLVED_MANUAL": set(),
     "REJECTED": set(),

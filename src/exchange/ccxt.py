@@ -9,6 +9,7 @@ except ModuleNotFoundError:  # pragma: no cover
 import asyncio
 import json
 import time
+from copy import deepcopy
 from dataclasses import replace
 from decimal import Decimal
 from math import isfinite
@@ -178,6 +179,9 @@ class CCXTExchange(BaseExchange):
         master, address, private = self._hyperliquid_credentials()
         return bool(master and address and private)
 
+    def switch_network(self, network: NetworkType) -> bool:
+        raise ValueError(f"{self.name}: changing network requires a new adapter and matching credentials")
+
     def _sanitize_config_for_log(self, config: dict[str, Any]) -> dict[str, Any]:
         """移除敏感字段，便于日志输出调试"""
         redacted_keys = {
@@ -257,7 +261,7 @@ class CCXTExchange(BaseExchange):
 
             # Simple update (might overwrite testnet flag if conflict, but yaml shouldn't have testnet flag usually)
             # Better to update carefully
-            user_options = self.config["options"]
+            user_options = deepcopy(self.config["options"])
             for k, v in user_options.items():
                 if k == "fetchMarkets" and "fetchMarkets" in existing_options:
                     # Merge fetchMarkets separately if needed, but usually it's empty in default
@@ -275,6 +279,9 @@ class CCXTExchange(BaseExchange):
             # separate builder-fee approval during CCXT initialization.
             config["options"]["builderFee"] = False
             config["options"]["refSet"] = True
+
+        # An ambiguous create must only be resolved by the execution kernel.
+        config["options"]["maxRetriesOnFailure"] = 0
 
         return config
 
@@ -319,7 +326,7 @@ class CCXTExchange(BaseExchange):
             self.logger.debug(f"{self.name} CCXT连接已建立 - 网络: {self.network_type.value}")
 
         except Exception as e:
-            self.logger.error(f"{self.name} 市场加载失败: {e}")
+            self.logger.error("%s: market initialization failed (%s)", self.name, type(e).__name__)
             raise
 
     async def _filter_hip3_dexes(self) -> None:
@@ -430,8 +437,10 @@ class CCXTExchange(BaseExchange):
             return self._ws_client
 
     async def subscribe_orderbook(self, symbol: str):
-        """CCXT通常不直接处理WebSocket订阅"""
-        pass
+        """Subscribe through the verified read-only WebSocket adapter."""
+        if self.name != "hyperliquid":
+            raise ccxt.NotSupported(f"{self.name}: orderbook subscriptions are unsupported")
+        return await self.watch_order_book(symbol)
 
     async def _fetch_balance_impl(self, params: dict[str, Any] | None = None) -> dict:
         params = params or {}
@@ -619,7 +628,7 @@ class CCXTExchange(BaseExchange):
         ):
             return OrderCapabilities()
         if self.name == "binance":
-            return OrderCapabilities(True, ("GTC", "IOC", "FOK"))
+            return OrderCapabilities(True, ("GTC", "IOC", "FOK"), spot_sell_fee_in_base=False)
         if self.name == "hyperliquid":
             return OrderCapabilities(True, ("GTC", "IOC"), has_position_validation=instrument.market_type == "perp")
         return OrderCapabilities()
@@ -634,13 +643,17 @@ class CCXTExchange(BaseExchange):
         params: dict[str, Any] | None = None,
     ) -> dict:
         params = params or {}
-        result = await self.ccxt_exchange.create_order(symbol, order_type, side, amount, price, params)
-        self.invalidate_balance_cache()
-        return result
+        try:
+            return await self.ccxt_exchange.create_order(symbol, order_type, side, amount, price, params)
+        finally:
+            self.invalidate_balance_cache()
 
     async def cancel_order(self, order_id: str, symbol: str, params: dict[str, Any] | None = None) -> bool:
         params = params or {}
-        result = await self.ccxt_exchange.cancel_order(order_id, symbol, params)
+        try:
+            result = await self.ccxt_exchange.cancel_order(order_id, symbol, params)
+        finally:
+            self.invalidate_balance_cache()
         if self.name == "hyperliquid" and result.get("status") == "success":
             # Hyperliquid returns an ACK; the caller still queries final state.
             return True
@@ -662,6 +675,7 @@ class CCXTExchange(BaseExchange):
         if order_id is None:
             params["clientOrderId"] = request.client_order_id
         order = await self.fetch_order(order_id or request.client_order_id, request.symbol, params)
+        self._validate_order_response(order, request, order_id)
         snapshot = parse_order_snapshot(order, instrument)
         if self.name == "hyperliquid" and snapshot.filled_qty_native:
             unique = {}
@@ -797,11 +811,12 @@ class CCXTExchange(BaseExchange):
                 await ws_client.close()
             except Exception as exc:
                 self.logger.warning("%s: WebSocket client close failed (%s)", self.name, type(exc).__name__)
-        if self.ccxt_exchange:
+        rest_client, self.ccxt_exchange = self.ccxt_exchange, None
+        if rest_client is not None:
             try:
-                await self.ccxt_exchange.close()
+                await rest_client.close()
             except Exception as exc:
-                self.logger.warning(f"{self.name} 关闭CCXT实例时出错: {exc}")
+                self.logger.warning("%s: REST client close failed (%s)", self.name, type(exc).__name__)
         await super().close()
 
     # ── Auto-generated ccxt wrappers ──────────────────────────
@@ -1185,20 +1200,12 @@ class CCXTExchange(BaseExchange):
         return await self.ccxt_exchange.fetch_free_balance(params=params)
 
     async def fetch_free_margin(self, params=None) -> dict:
-        """Fetch free margin for the account (perp/swap accounts).
-
-        Not all ccxt exchanges support fetch_free_balance natively for swap
-        accounts. Falls back to computing free balance from fetch_balance
-        when the native method is unavailable.
-        """
-        try:
-            return await self.ccxt_exchange.fetch_free_balance(params=params)
-        except Exception:
-            # Fall back to regular balance — for perp accounts the "free"
-            # field is typically the available margin.
-            balance = await self.ccxt_exchange.fetch_balance(params=params)
-            free = balance.get("free", {})
-            return {"free": dict(free), "info": balance.get("info", {})}
+        """Return available margin in the shared account snapshot shape."""
+        balance = await self.fetch_balance(params)
+        free = balance.get("free")
+        if not isinstance(free, dict):
+            raise ValueError(f"{self.name}: free margin response is missing available balances")
+        return {"free": dict(free), "info": balance.get("info")}
 
     async def fetch_funding_history(self, symbol=None, since=None, limit=None, params=None) -> dict:
         return await self.ccxt_exchange.fetch_funding_history(symbol, since, limit, params=params)

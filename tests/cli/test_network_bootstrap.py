@@ -8,8 +8,8 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from src.cli.arbitrage import app
 from src.cli.bootstrap import build_arb_scanner, build_backtest, build_orchestrator, build_price_watcher
-from src.cli.main import app
 from src.exchange.factory import ExchangeFactory
 from src.market.asset import Asset
 from src.market.instrument import Instrument, NetworkType
@@ -19,6 +19,9 @@ from src.market.registry import InstrumentRegistry
 @pytest.fixture
 def network_config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    from src.cli.runtime import configure_runtime
+
+    configure_runtime()
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     (config_dir / "exchanges.yaml").write_text(
@@ -81,7 +84,7 @@ async def test_market_builders_select_credentials_before_initialization(
 ):
     from src.persistence import store as store_module
 
-    exchanges = {"binance": object()}
+    exchanges = {"binance": SimpleNamespace()}
     initialize = AsyncMock(return_value=exchanges)
     monkeypatch.setattr(ExchangeFactory, "initialize_exchanges", initialize)
     load_markets = AsyncMock()
@@ -101,7 +104,7 @@ async def test_market_builders_select_credentials_before_initialization(
     store.initialize.assert_awaited_once()
     if builder is build_arb_scanner:
         assert result[2] is store
-        store.load_instruments_by_query.assert_awaited_once()
+        load_markets.assert_awaited_once_with(exchanges, store=store)
     else:
         assert result[3] is store
         load_markets.assert_awaited_once_with(exchanges, store=None)
@@ -173,7 +176,7 @@ def test_smoke_selects_testnet_credentials_and_remains_read_only(
     initialize = AsyncMock(return_value={"binance": exchange})
     monkeypatch.setattr(ExchangeFactory, "initialize_exchanges", initialize)
 
-    result = CliRunner().invoke(app, ["arb", "testnet-smoke", "--venues", "binance", "--json"])
+    result = CliRunner().invoke(app, ["spread", "testnet-smoke", "--venues", "binance", "--json"])
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)[0]["status"] == "ok"
@@ -191,7 +194,7 @@ def test_canary_without_confirmation_does_not_initialize_exchanges(network_confi
     initialize = AsyncMock()
     monkeypatch.setattr(ExchangeFactory, "initialize_exchanges", initialize)
 
-    result = CliRunner().invoke(app, ["arb", "testnet-canary"])
+    result = CliRunner().invoke(app, ["spread", "testnet-canary"])
 
     assert result.exit_code != 0
     assert "TESTNET_CANARY" in result.output
@@ -199,7 +202,7 @@ def test_canary_without_confirmation_does_not_initialize_exchanges(network_confi
 
 
 def test_canary_forces_testnet_even_for_disabled_mainnet_venue(network_config, monkeypatch):
-    from src.arbitrage.canary import TestnetCanary
+    from src.arbitrage.spread.canary import TestnetCanary
     from src.cli import bootstrap
 
     exchanges = {name: SimpleNamespace(close=AsyncMock()) for name in ("binance", "hyperliquid")}
@@ -207,6 +210,14 @@ def test_canary_forces_testnet_even_for_disabled_mainnet_venue(network_config, m
     monkeypatch.setattr(ExchangeFactory, "initialize_exchanges", initialize)
     store = SimpleNamespace(close=AsyncMock())
     monkeypatch.setattr(bootstrap, "build_store", AsyncMock(return_value=store))
+
+    async def close_resources():
+        for exchange in exchanges.values():
+            await exchange.close()
+        await store.close()
+
+    orchestrator = SimpleNamespace(close=close_resources)
+    monkeypatch.setattr(bootstrap, "build_orchestrator", AsyncMock(return_value=orchestrator))
     run = AsyncMock(
         return_value=SimpleNamespace(
             status="CLOSED",
@@ -228,7 +239,7 @@ def test_canary_forces_testnet_even_for_disabled_mainnet_venue(network_config, m
     result = CliRunner().invoke(
         app,
         [
-            "arb",
+            "spread",
             "testnet-canary",
             "--venue-a",
             "binance",

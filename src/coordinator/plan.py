@@ -30,6 +30,18 @@ class PlannedLeg:
     position_entry_price: float | None = None
     position_effect: str = "open"
 
+    request_leg_id: str = ""
+    limit_price: float | None = None
+    requested_qty_native: float | None = None
+    notional_cap_usd: float | None = None
+    resource_key: str = ""
+    owner: str = ""
+    task_id: str = ""
+    inventory_before_qty: float = 0.0
+    inventory_before_cost: float = 0.0
+    inventory_before_dust: float = 0.0
+    spot_balance_before: float | None = None
+
     @property
     def native_qty(self) -> float:
         if self.planned_qty_native is not None:

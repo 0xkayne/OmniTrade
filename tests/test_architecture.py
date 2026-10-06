@@ -26,35 +26,34 @@ SRC = REPO / "src"
 # ── §3 允许的跨层依赖 ────────────────────────────────────────────────────────
 
 LAYER_DEPS: dict[str, set[str]] = {
-    "cli": {"strategy", "coordinator", "arbitrage", "market", "persistence", "exchange", "observability"},
-    "strategy": {"coordinator", "market", "persistence", "exchange", "observability"},
+    "cli": {
+        "strategy",
+        "coordinator",
+        "arbitrage",
+        "price_watch",
+        "trade_log",
+        "market",
+        "persistence",
+        "exchange",
+        "observability",
+    },
+    "strategy": {"coordinator", "market", "persistence", "observability"},
+    "arbitrage": {"coordinator", "market", "persistence", "observability"},
+    "price_watch": {"market", "persistence", "observability"},
+    "trade_log": {"persistence", "observability"},
     "coordinator": {"market", "persistence", "exchange", "observability"},
     "market": {"persistence"},
-    # Arbitrage calculations consume market objects through structural typing;
-    # adapters and coordinators provide them at runtime, so this domain layer
-    # has no import-time dependency on another layer.
-    # The execution boundary uses the shared exchange OrderRequest contract;
-    # venue I/O still remains behind injected adapter objects.
-    "arbitrage": {"exchange", "market"},
     "exchange": {"market", "persistence"},
     "persistence": set(),
     "observability": set(),
 }
 
-# strategy/ 内部的允许边。`price_watch -> trade_log` 是 directory-structure.md §5.5 记录的
-# 唯一功能域间依赖：Telegram `/log` 指令会构造 TradeRecord 写 trades 表。
-# `strategy -> algos` 与 `algos -> strategy` 成环：registry 在 get_strategy() 里惰性 import
-# algos 以触发注册，而 algos 又 import registry 取 register_strategy。见下面的环检查。
 INTRA_STRATEGY: set[tuple[str, str]] = {
     ("strategy", "strategy.algos"),
     ("strategy.algos", "strategy"),
     ("strategy.algos", "strategy.signals"),
     ("strategy.backtest", "strategy"),
-    ("strategy.funding_arb", "strategy"),
-    ("strategy.price_watch", "strategy"),
-    ("strategy.price_watch", "strategy.signals"),
-    ("strategy.price_watch", "strategy.trade_log"),
-    ("strategy.trade_log", "strategy"),
+    ("strategy.onefill", "strategy"),
 }
 
 # 模块级构造即副作用：import 这个模块就等于连了交易所或开了数据库。
@@ -73,7 +72,7 @@ def _source_files() -> list[Path]:
 
 
 def _node_of(path: Path) -> str:
-    """``src/cli/main.py`` -> ``cli``; ``src/strategy/price_watch/watcher.py`` -> ``strategy.price_watch``."""
+    """``src/cli/main.py`` -> ``cli``; ``src/strategy/algos/pair_band.py`` -> ``strategy.algos``."""
     parts = path.relative_to(SRC).parts
     if len(parts) == 1:  # src/__init__.py
         return "root"
@@ -83,7 +82,7 @@ def _node_of(path: Path) -> str:
 
 
 def _module_to_node(module: str) -> str | None:
-    """``src.strategy.price_watch.watcher`` -> ``strategy.price_watch`` (None if not under src)."""
+    """``src.price_watch.watcher`` -> ``price_watch`` (None if not under src)."""
     parts = module.split(".")
     if not parts or parts[0] != "src":
         return None
@@ -322,3 +321,15 @@ def test_secrets_never_appear_in_docs_or_tests():
             continue  # 二进制资源
         leaks.extend(f"  {f.relative_to(REPO)}" for v in values if v in text)
     assert not leaks, "凭据出现在文档或测试里：\n" + "\n".join(sorted(set(leaks)))
+
+
+def test_real_order_io_stays_in_execution_kernel():
+    """Imports alone cannot catch adapter methods accessed through injection."""
+    forbidden = {"create_order", "submit_order", "cancel_order", "fetch_order_snapshot"}
+    bad = []
+    for package in ("strategy", "arbitrage", "price_watch", "trade_log"):
+        for path in (SRC / package).rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in forbidden:
+                    bad.append(f"{path.relative_to(REPO)}:{node.lineno}: {node.func.attr}")
+    assert not bad, "Real order operations must pass through L2: " + ", ".join(bad)

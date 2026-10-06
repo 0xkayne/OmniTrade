@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import logging
 import sys
-import time
 from typing import Any
 
 
@@ -19,7 +18,7 @@ class JSONFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
-            "ts": time.time(),
+            "ts": record.created,
             "level": record.levelname,
             "logger": record.name,
             "msg": record.getMessage(),
@@ -40,11 +39,7 @@ class StructuredLogger(logging.LoggerAdapter):
     """
 
     def process(self, msg: str, kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        extra = kwargs.setdefault("extra", {})
-        for key in ("intent_id", "leg_id", "phase", "venue"):
-            val = getattr(self, key, None)
-            if val is not None and key not in extra:
-                extra[key] = val
+        kwargs["extra"] = {**self.extra, **(kwargs.get("extra") or {})}
         return msg, kwargs
 
 

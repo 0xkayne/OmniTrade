@@ -7,15 +7,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Literal
 
+from src.market.bars import Bar
+
 
 @dataclass(frozen=True)
-class Bar:
-    ts: str  # ISO timestamp
-    open: float
-    high: float
-    low: float
-    close: float
-    context: dict[str, Any] = field(default_factory=dict)  # point-in-time MTF features
+class StrategyPosition:
+    """Position facts supplied by the real or simulated execution environment."""
+
+    quantity: float = 0.0
+    avg_cost: float = 0.0
+    last_fill_ts: float | None = None
 
 
 @dataclass(frozen=True)
@@ -44,5 +45,5 @@ class Strategy(ABC):
         """Clear symbol-level state."""
 
     @abstractmethod
-    def on_bar(self, bar: Bar) -> Signal | None:
-        """Feed one bar; return a signal or None."""
+    def on_bar(self, bar: Bar, position: StrategyPosition) -> Signal | None:
+        """Read a bar and an observed position without assuming a fill."""

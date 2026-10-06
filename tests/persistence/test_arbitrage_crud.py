@@ -1,8 +1,11 @@
+import json
+from dataclasses import replace
 from pathlib import Path
 
 import aiosqlite
 import pytest
 
+from src.coordinator.intent import Intent
 from src.persistence.store import PersistenceStore
 
 
@@ -153,6 +156,136 @@ async def test_arbitrage_recovery_query_and_unknown_update(tmp_path):
             await store.update_arbitrage_cycle("missing", status="OPENING")
         with pytest.raises(ValueError, match="does not exist"):
             await store.update_arbitrage_cycle_leg("missing", status="FILLED")
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_execution_blocker_listing_includes_manual_review_without_mutation(tmp_path):
+    store = await _store(tmp_path)
+    try:
+        for cycle_id, status, managed in (
+            ("legacy-open", "OPEN", False),
+            ("legacy-manual", "MANUAL_REVIEW", False),
+            ("managed-open", "OPEN", True),
+            ("managed-recovery", "RECOVERY", True),
+            ("managed-manual", "MANUAL_REVIEW", True),
+            ("rejected", "REJECTED", False),
+            ("closed", "CLOSED", False),
+        ):
+            await store.create_arbitrage_cycle(
+                **dict(
+                    _cycle_fields(),
+                    cycle_id=cycle_id,
+                    status=status,
+                    execution_context_json=json.dumps({"managed_by": "coordinator"}) if managed else None,
+                )
+            )
+        for cycle_id, context in (("malformed", "{"), ("nonobject", "[]")):
+            await store.create_arbitrage_cycle(
+                **dict(_cycle_fields(), cycle_id=cycle_id, status="OPEN", execution_context_json=context)
+            )
+        before = await store.list_arbitrage_cycles()
+        blockers = await store.list_execution_blocking_arbitrage_cycles()
+        assert {row["cycle_id"] for row in blockers} == {
+            "legacy-open",
+            "legacy-manual",
+            "managed-open",
+            "managed-recovery",
+            "managed-manual",
+            "malformed",
+            "nonobject",
+        }
+        assert await store.legacy_arbitrage_blocker() == "arbitrage cycle legacy-open (OPEN) requires recovery"
+        assert await store.list_arbitrage_cycles() == before
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["DETECTED", "PRECHECKED", "OPENING", "OPEN", "CLOSING"])
+async def test_managed_cycle_requires_phase_intent_or_exact_initial_admission(tmp_path, status):
+    store = await _store(tmp_path)
+    context = {
+        "managed_by": "coordinator",
+        "owner": "arbitrage.spread",
+        "task_id": "cycle-1",
+        "open_intent_id": "cycle-1:open",
+        "close_intent_id": "cycle-1:close",
+    }
+    incoming = {
+        "incoming_intent_id": context["close_intent_id" if status == "CLOSING" else "open_intent_id"],
+        "incoming_owner": context["owner"],
+        "incoming_task_id": context["task_id"],
+    }
+    try:
+        await store.create_arbitrage_cycle(
+            **dict(_cycle_fields(), status=status, execution_context_json=json.dumps(context))
+        )
+        # The persisted L3 phase is visible across restarts even if L2 was never entered.
+        await store.close()
+        store = await _store(tmp_path)
+        assert [row["cycle_id"] for row in await store.list_execution_blocking_arbitrage_cycles()] == ["cycle-1"]
+        assert bool(await store.legacy_arbitrage_blocker(**incoming)) == (status == "OPEN")
+        for key in incoming:
+            assert await store.legacy_arbitrage_blocker(**{**incoming, key: "unrelated"})
+
+        opening = Intent(
+            "cycle-1:open",
+            "BTC",
+            ["USD"],
+            "perp",
+            "buy",
+            "market",
+            100,
+            {"arcus": 1.0},
+            owner="arbitrage.spread",
+            task_id="cycle-1",
+        )
+        await store.create_intent(opening, status="ALL_FILLED")
+        assert bool(await store.legacy_arbitrage_blocker()) == (status == "CLOSING")
+        if status == "CLOSING":
+            # An opening result cannot hide an interrupted close before its L2 insert.
+            await store.create_intent(replace(opening, intent_id="cycle-1:close"), status="ALL_FILLED")
+            assert await store.list_execution_blocking_arbitrage_cycles() == []
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_managed_cycle_cannot_link_another_tasks_intent(tmp_path):
+    store = await _store(tmp_path)
+    try:
+        await store.create_arbitrage_cycle(
+            **dict(
+                _cycle_fields(),
+                status="OPEN",
+                execution_context_json=json.dumps(
+                    {
+                        "managed_by": "coordinator",
+                        "owner": "arbitrage.spread",
+                        "task_id": "cycle-1",
+                        "open_intent_id": "unrelated",
+                    }
+                ),
+            )
+        )
+        await store.create_intent(
+            Intent(
+                "unrelated",
+                "BTC",
+                ["USD"],
+                "perp",
+                "buy",
+                "market",
+                100,
+                {"arcus": 1.0},
+                owner="quant",
+                task_id="another-task",
+            ),
+            status="ALL_FILLED",
+        )
+        assert await store.legacy_arbitrage_blocker()
     finally:
         await store.close()
 

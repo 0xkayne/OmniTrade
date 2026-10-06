@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from abc import ABC, abstractmethod
@@ -29,6 +30,7 @@ class BaseExchange(ABC):
         self.name = name
         self.config = config
         self.secrets = secrets
+        self.execution_account_id = str(config.get("account_id", "default"))
         self.logger = logging.getLogger(f"exchange.{name}")
 
         # 网络配置
@@ -223,6 +225,8 @@ class BaseExchange(ABC):
 
     async def submit_order(self, request: OrderRequest, instrument: "Instrument") -> OrderSnapshot:
         """Submit a normalized request through the existing adapter interface."""
+        if request.symbol != instrument.venue_symbol or request.product != instrument.market_type:
+            raise ValueError(f"{self.name}:{request.symbol}: order request does not match instrument")
         capabilities = self.order_capabilities(instrument)
         if not capabilities.has_client_order_id:
             raise ValueError(f"{self.name}: client order ID is unsupported for {request.symbol}")
@@ -250,7 +254,17 @@ class BaseExchange(ABC):
             order = await self.fetch_order_by_client_id(request.client_order_id, request.symbol, params)
         else:
             order = await self.fetch_order(order_id, request.symbol, params)
+        self._validate_order_response(order, request, order_id)
         return parse_order_snapshot(order, instrument)
+
+    def _validate_order_response(self, order: dict, request: OrderRequest, order_id: str | None = None) -> None:
+        """Reject facts belonging to another saved order or market."""
+        if order_id is not None and str(order.get("id")) != str(order_id):
+            raise ValueError(f"{self.name}:{request.symbol}: query returned a different order ID")
+        if order.get("clientOrderId") is not None and str(order["clientOrderId"]) != request.client_order_id:
+            raise ValueError(f"{self.name}:{request.symbol}: query returned a different client order ID")
+        if order.get("symbol") is not None and order["symbol"] != request.symbol:
+            raise ValueError(f"{self.name}:{request.symbol}: query returned another market")
 
     async def fetch_order_by_client_id(
         self, client_order_id: str, symbol: str | None = None, params: dict | None = None
@@ -288,10 +302,13 @@ class BaseExchange(ABC):
 
     async def close(self):
         """清理资源"""
-        if self._session and not self._session.closed:
-            await self._session.close()
-        if self._websocket:
-            await self._websocket.close()
+        session, websocket = self._session, self._websocket
+        self._session = self._websocket = None
+        resources = [resource for resource in (session, websocket) if resource is not None]
+        for outcome in await asyncio.gather(*(resource.close() for resource in resources), return_exceptions=True):
+            if isinstance(outcome, BaseException):
+                self.logger.warning("%s: transport shutdown failed (%s)", self.name, type(outcome).__name__)
+        self.invalidate_balance_cache()
 
     # ── Full ccxt API surface (default NotImplementedError) ────────
     # Subclasses must override to opt-in; ccxt-based adapters override all.

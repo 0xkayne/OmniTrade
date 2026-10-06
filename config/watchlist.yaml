@@ -1,4 +1,4 @@
-# Personal watchlist for the price-watch daemon (`onefill watch run`).
+# Personal watchlist for the price-watch daemon (`omnitrade-watch run`).
 #
 # Each entry needs a `symbol` (base asset) and a `tag` (category label shown in
 # Telegram alerts). Optional per-entry overrides: market_type (perp|spot),

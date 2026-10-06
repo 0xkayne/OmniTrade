@@ -18,7 +18,7 @@ def compute_metrics(portfolio: Portfolio) -> dict:
     gross_loss = abs(sum(t["pnl"] or 0 for t in losses))
     profit_factor = (gross_win / gross_loss) if gross_loss > 0 else (float("inf") if gross_win > 0 else 0.0)
 
-    peak = 0.0
+    peak = portfolio.capital
     max_dd = 0.0
     for _ts, eq in portfolio.equity_curve:
         peak = max(peak, eq)

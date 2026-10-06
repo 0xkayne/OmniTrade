@@ -12,6 +12,8 @@ from pathlib import Path
 
 import aiosqlite
 
+from .candles import CandleStoreMixin
+from .execution import ExecutionStoreMixin
 from .schema import (
     ARBITRAGE_CYCLE_LEGS_INDEXES,
     ARBITRAGE_CYCLE_LEGS_TABLE,
@@ -39,6 +41,8 @@ from .schema import (
     WATCH_CANDLES_INDEXES,
     WATCH_CANDLES_TABLE,
 )
+from .task_locks import TaskLockMixin
+from .transactions import StoreTransactionMixin, serialized_store_operation
 
 
 @dataclass
@@ -158,7 +162,7 @@ class InstrumentRow:
     max_leverage: float | None = None
 
 
-class PersistenceStore:
+class PersistenceStore(ExecutionStoreMixin, CandleStoreMixin, TaskLockMixin, StoreTransactionMixin):
     """
     Single-writer persistence layer backed by SQLite + JSONL.
 
@@ -166,7 +170,7 @@ class PersistenceStore:
     event log (append-only, audit, reconstructable).
 
     Usage:
-        store = PersistenceStore(Path("data/onefill.db"), Path("logs/"))
+        store = PersistenceStore(sqlite_path, jsonl_dir)
         await store.initialize()
         await store.create_intent(intent)
         leg_id = await store.create_leg(leg_data, intent_id)
@@ -196,6 +200,7 @@ class PersistenceStore:
                 handle.close()
             self._is_executing = False
 
+    @serialized_store_operation
     async def initialize(self) -> None:
         """Create/verify directories, open connection, execute DDL, enable WAL.
 
@@ -214,53 +219,54 @@ class PersistenceStore:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA busy_timeout = 30000;")
 
-        # Migration must happen before WAL mode — DDL in DELETE journal mode
-        # is simpler and avoids the EXCLUSIVE-lock issues WAL has with ALTER TABLE.
-        await self._migrate_instruments_table()
-        await self._migrate_legs_table()
-        await self._migrate_arbitrage_cycles_table()
-        await self._migrate_trades_table()
-        await self._migrate_watch_candles_table()
-
-        await self._db.execute("PRAGMA journal_mode=WAL;")
         await self._db.execute("PRAGMA foreign_keys = ON;")
+        # Serialize schema inspection and DDL across independently starting applications.
+        async with self.transaction():
+            await self._migrate_instruments_table()
+            await self._migrate_legs_table()
+            await self._migrate_arbitrage_cycles_table()
+            await self._migrate_trades_table()
+            await self._migrate_watch_candles_table()
 
-        await self._db.execute(INTENTS_TABLE)
-        await self._db.execute(LEGS_TABLE)
-        await self._db.execute(AUDIT_TABLE)
-        await self._db.execute(ORDERS_TABLE)
-        await self._db.execute(ORDER_FILLS_TABLE)
-        await self._db.execute(INSTRUMENTS_TABLE)
-        await self._db.execute(FUNDING_RATE_SNAPSHOTS_TABLE)
-        await self._db.execute(HEDGED_POSITIONS_TABLE)
-        await self._db.execute(ARBITRAGE_CYCLES_TABLE)
-        await self._db.execute(ARBITRAGE_CYCLE_LEGS_TABLE)
-        await self._db.execute(ARBITRAGE_FILLS_TABLE)
-        await self._db.execute(WATCH_CANDLES_TABLE)
-        await self._db.execute(DERIVED_CANDLES_TABLE)
-        await self._db.execute(TRADES_TABLE)
-        await self._db.execute(TELEGRAM_SUBSCRIBERS_TABLE)
-        for idx_sql in INSTRUMENTS_INDEXES:
-            await self._db.execute(idx_sql)
-        for idx_sql in LEGS_INDEXES:
-            await self._db.execute(idx_sql)
-        for idx_sql in ORDER_FILLS_INDEXES:
-            await self._db.execute(idx_sql)
-        for idx_sql in INTENTS_INDEXES:
-            await self._db.execute(idx_sql)
-        for idx_sql in WATCH_CANDLES_INDEXES:
-            await self._db.execute(idx_sql)
-        for idx_sql in DERIVED_CANDLES_INDEXES:
-            await self._db.execute(idx_sql)
-        for idx_sql in TRADES_INDEXES:
-            await self._db.execute(idx_sql)
-        for idx_sql in ARBITRAGE_CYCLES_INDEXES:
-            await self._db.execute(idx_sql)
-        for idx_sql in ARBITRAGE_CYCLE_LEGS_INDEXES:
-            await self._db.execute(idx_sql)
-        for idx_sql in ARBITRAGE_FILLS_INDEXES:
-            await self._db.execute(idx_sql)
-        await self._db.commit()
+            await self._db.execute(INTENTS_TABLE)
+            await self._db.execute(LEGS_TABLE)
+            await self._db.execute(AUDIT_TABLE)
+            await self._db.execute(ORDERS_TABLE)
+            await self._db.execute(ORDER_FILLS_TABLE)
+            await self._db.execute(INSTRUMENTS_TABLE)
+            await self._db.execute(FUNDING_RATE_SNAPSHOTS_TABLE)
+            await self._db.execute(HEDGED_POSITIONS_TABLE)
+            await self._db.execute(ARBITRAGE_CYCLES_TABLE)
+            await self._db.execute(ARBITRAGE_CYCLE_LEGS_TABLE)
+            await self._db.execute(ARBITRAGE_FILLS_TABLE)
+            await self._db.execute(WATCH_CANDLES_TABLE)
+            await self._db.execute(DERIVED_CANDLES_TABLE)
+            await self._db.execute(TRADES_TABLE)
+            await self._db.execute(TELEGRAM_SUBSCRIBERS_TABLE)
+            for idx_sql in INSTRUMENTS_INDEXES:
+                await self._db.execute(idx_sql)
+            for idx_sql in LEGS_INDEXES:
+                await self._db.execute(idx_sql)
+            for idx_sql in ORDER_FILLS_INDEXES:
+                await self._db.execute(idx_sql)
+            for idx_sql in INTENTS_INDEXES:
+                await self._db.execute(idx_sql)
+            for idx_sql in WATCH_CANDLES_INDEXES:
+                await self._db.execute(idx_sql)
+            for idx_sql in DERIVED_CANDLES_INDEXES:
+                await self._db.execute(idx_sql)
+            for idx_sql in TRADES_INDEXES:
+                await self._db.execute(idx_sql)
+            for idx_sql in ARBITRAGE_CYCLES_INDEXES:
+                await self._db.execute(idx_sql)
+            for idx_sql in ARBITRAGE_CYCLE_LEGS_INDEXES:
+                await self._db.execute(idx_sql)
+            for idx_sql in ARBITRAGE_FILLS_INDEXES:
+                await self._db.execute(idx_sql)
+            await self._commit()
+            await self.initialize_execution_state()
+        async with self._db.execute("PRAGMA journal_mode=WAL;") as cursor:
+            await cursor.fetchone()
 
     async def _migrate_arbitrage_cycles_table(self) -> None:
         """Preserve legacy cycles while adding nullable recovery context."""
@@ -268,7 +274,7 @@ class PersistenceStore:
         columns = {row["name"] for row in await cursor.fetchall()}
         if columns and "execution_context_json" not in columns:
             await self._db.execute("ALTER TABLE arbitrage_cycles ADD COLUMN execution_context_json TEXT")
-            await self._db.commit()
+            await self._commit()
 
     async def _migrate_instruments_table(self) -> None:
         """Discard only the rebuildable cache when identity or metadata changes."""
@@ -291,7 +297,6 @@ class PersistenceStore:
         ]:
             return  # already migrated
 
-        # In DELETE journal mode (WAL not yet enabled), DROP TABLE is reliable.
         # Business history is preserved; market metadata is fetched again.
         await self._db.execute("DROP TABLE instruments")
 
@@ -333,7 +338,7 @@ class PersistenceStore:
             "UPDATE legs SET compensated_at = ? WHERE status = 'COMPENSATED' AND compensated_at IS NULL",
             (now,),
         )
-        await self._db.commit()
+        await self._commit()
 
     async def _migrate_trades_table(self) -> None:
         """Add the matched_buy_id column added after the initial trades schema."""
@@ -347,8 +352,8 @@ class PersistenceStore:
     async def _migrate_watch_candles_table(self) -> None:
         """Add the ``interval`` column and widen the unique key to ``(asset, venue, interval, ts)``.
 
-        Runs in DELETE journal mode (before WAL), where table DDL is reliable. Existing
-        rows were all written in the single-timeframe era, so they get ``interval='5m'``.
+        Runs inside the serialized schema transaction. Existing rows were written
+        in the single-timeframe era, so they get ``interval='5m'``.
         The unique-key change forces a table rebuild (SQLite can't alter a table-level
         UNIQUE constraint), so we copy the old rows into the new schema and drop the old.
         """
@@ -372,10 +377,11 @@ class PersistenceStore:
             "SELECT asset, venue, '5m', ts, open, high, low, close FROM watch_candles_old"
         )
         await self._db.execute("DROP TABLE watch_candles_old")
-        await self._db.commit()
+        await self._commit()
 
     # ── Intent CRUD ──────────────────────────────────────────
 
+    @serialized_store_operation
     async def create_intent(self, intent, status: str = "PENDING") -> None:
         """Insert a new row into intents table."""
         if self._db is None:
@@ -385,7 +391,7 @@ class PersistenceStore:
         if isinstance(intent, str):
             raw_json = intent
         elif is_dataclass(intent):
-            raw_json = json.dumps(asdict(intent))
+            raw_json = json.dumps(asdict(intent), default=lambda value: value.value)
         else:
             raw_json = json.dumps(intent)
 
@@ -394,12 +400,13 @@ class PersistenceStore:
                 "INSERT INTO intents (intent_id, status, raw_intent_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
                 (intent.intent_id, status, raw_json, now, now),
             )
-            await self._db.commit()
+            await self._commit()
         except aiosqlite.IntegrityError as e:
             raise ValueError(f"Intent with intent_id '{intent.intent_id}' already exists") from e
 
         await self.append_event(intent.intent_id, "intent_created", {"status": status})
 
+    @serialized_store_operation
     async def get_intent(self, intent_id: str) -> IntentRow | None:
         """Return the intent row or None."""
         if self._db is None:
@@ -417,6 +424,7 @@ class PersistenceStore:
             updated_at=row["updated_at"],
         )
 
+    @serialized_store_operation
     async def update_intent_status(self, intent_id: str, status: str) -> None:
         """
         Update the intent's status and updated_at timestamp.
@@ -430,9 +438,10 @@ class PersistenceStore:
             "UPDATE intents SET status = ?, updated_at = ? WHERE intent_id = ?",
             (status, now, intent_id),
         )
-        await self._db.commit()
+        await self._commit()
         await self.append_event(intent_id, "intent_status_updated", {"status": status})
 
+    @serialized_store_operation
     async def list_intents(self, *, status: str | None = None, limit: int = 50) -> list[IntentRow]:
         """Return recent intents, newest first. Optionally filter by status."""
         if self._db is None:
@@ -460,8 +469,18 @@ class PersistenceStore:
             for r in rows
         ]
 
+    @serialized_store_operation
+    async def list_owned_intents(self, owner: str, task_id: str) -> list[IntentRow]:
+        cursor = await self._db.execute(
+            "SELECT * FROM intents WHERE json_extract(raw_intent_json,'$.owner')=? "
+            "AND json_extract(raw_intent_json,'$.task_id')=? ORDER BY created_at",
+            (owner, task_id),
+        )
+        return [IntentRow(**dict(row)) for row in await cursor.fetchall()]
+
     # ── Leg CRUD ─────────────────────────────────────────────
 
+    @serialized_store_operation
     async def create_leg(
         self,
         *,
@@ -518,10 +537,11 @@ class PersistenceStore:
                 quantity_unit,
             ),
         )
-        await self._db.commit()
+        await self._commit()
         await self.append_event(intent_id, "leg_created", {"leg_id": leg_id, "status": "PENDING_SEND"})
         return leg_id
 
+    @serialized_store_operation
     async def get_leg(self, leg_id: str) -> LegRow | None:
         """Return the leg row or None."""
         if self._db is None:
@@ -533,6 +553,7 @@ class PersistenceStore:
             return None
         return self._row_to_legrow(row)
 
+    @serialized_store_operation
     async def get_legs_for_intent(self, intent_id: str) -> list[LegRow]:
         """Return all legs for a given intent."""
         if self._db is None:
@@ -542,6 +563,7 @@ class PersistenceStore:
         rows = await cursor.fetchall()
         return [self._row_to_legrow(r) for r in rows]
 
+    @serialized_store_operation
     async def update_leg(self, leg_id: str, **fields) -> None:
         """
         Update any subset of leg fields. Only updates fields provided
@@ -595,11 +617,12 @@ class PersistenceStore:
                 (now, existing.intent_id),
             )
 
-        await self._db.commit()
+        await self._commit()
         await self.append_event(existing.intent_id, "leg_updated", {"leg_id": leg_id, "fields": dict(fields)})
 
     # ── Audit ────────────────────────────────────────────────
 
+    @serialized_store_operation
     async def create_order_row(
         self, client_order_id: str, leg_id: str, intent_id: str, purpose: str, request_json: str
     ) -> bool:
@@ -611,14 +634,16 @@ class PersistenceStore:
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (client_order_id, leg_id, intent_id, purpose, request_json, now, now),
         )
-        await self._db.commit()
+        await self._commit()
         return cursor.rowcount == 1
 
+    @serialized_store_operation
     async def get_order_row(self, client_order_id: str) -> OrderRow | None:
         cursor = await self._db.execute("SELECT * FROM orders WHERE client_order_id = ?", (client_order_id,))
         row = await cursor.fetchone()
         return OrderRow(**dict(row)) if row else None
 
+    @serialized_store_operation
     async def get_orders_for_leg(self, leg_id: str, purpose: str | None = None) -> list[OrderRow]:
         cursor = await self._db.execute(
             "SELECT * FROM orders WHERE leg_id = ? AND (? IS NULL OR purpose = ?) ORDER BY created_at, client_order_id",
@@ -626,6 +651,7 @@ class PersistenceStore:
         )
         return [OrderRow(**dict(row)) for row in await cursor.fetchall()]
 
+    @serialized_store_operation
     async def update_order_row(
         self, client_order_id: str, status: str, snapshot_json: str | None = None, error_msg: str | None = None
     ) -> None:
@@ -634,8 +660,9 @@ class PersistenceStore:
             "WHERE client_order_id = ?",
             (status, snapshot_json, error_msg, time.time(), client_order_id),
         )
-        await self._db.commit()
+        await self._commit()
 
+    @serialized_store_operation
     async def append_event(self, intent_id: str, event_type: str, payload: dict) -> None:
         """
         Insert into audit_events table AND append a line to today's JSONL.
@@ -653,7 +680,7 @@ class PersistenceStore:
             "INSERT INTO audit_events (intent_id, timestamp, event_type, payload_json) VALUES (?, ?, ?, ?)",
             (intent_id, ts, event_type, payload_json),
         )
-        await self._db.commit()
+        await self._commit()
 
         # Append to JSONL file
         jsonl_filename = f"audit-{now.strftime('%Y-%m-%d')}.jsonl"
@@ -672,6 +699,7 @@ class PersistenceStore:
 
     # ── Blocking check ───────────────────────────────────────
 
+    @serialized_store_operation
     async def count_intents_with_status(self, status: str) -> int:
         """Count intents currently in ``status``.
 
@@ -688,6 +716,7 @@ class PersistenceStore:
 
     # ── Risk queries ──────────────────────────────────────────
 
+    @serialized_store_operation
     async def get_daily_pnl(self) -> float | None:
         """Return cumulative realized PnL (USD) for today's filled legs.
 
@@ -760,9 +789,13 @@ class PersistenceStore:
             has_realized_component = True
         return float(Decimal(str(pnl)) + facts_pnl) if has_realized_component else None
 
+    @serialized_store_operation
     async def get_venue_exposure(self, venue: str, market_type: str | None = None) -> float | None:
-        """Return total notional (USD) of FILLED legs that have NOT been compensated,
-        for a specific venue. Returns None if no exposure exists.
+        """Return owned inventory cost plus unresolved legacy filled notional.
+
+        Managed closes reduce the inventory ledger; historical fills are not a
+        current position. This fallback values spot inventory at its cost basis,
+        including retained dust, rather than claiming a current market valuation.
         """
         if self._db is None:
             raise RuntimeError("Store not initialized. Call initialize() first.")
@@ -772,13 +805,30 @@ class PersistenceStore:
                FROM legs
                WHERE venue = ?
                  AND status = 'FILLED'
-                 AND (? IS NULL OR instrument_market_type = ?)""",
+                 AND (? IS NULL OR instrument_market_type = ?)
+                 AND COALESCE(json_extract(execution_context_json, '$.leg.resource_key'), '') = ''""",
             (venue, market_type, market_type),
         )
         row = await cursor.fetchone()
-        total = row["total"]
-        return total if total is not None else None
+        total = Decimal(str(row["total"] or 0))
+        cursor = await self._db.execute(
+            """SELECT data_json FROM execution_inventory inv
+               WHERE COALESCE(json_extract(data_json, '$.venue'),
+                   (SELECT l.venue FROM legs l
+                    WHERE json_extract(l.execution_context_json, '$.leg.resource_key') = inv.resource_key
+                    LIMIT 1)) = ?
+                 AND (? IS NULL OR COALESCE(json_extract(data_json, '$.market_type'),
+                   (SELECT l.instrument_market_type FROM legs l
+                    WHERE json_extract(l.execution_context_json, '$.leg.resource_key') = inv.resource_key
+                    LIMIT 1)) = ?)""",
+            (venue, market_type, market_type),
+        )
+        for row in await cursor.fetchall():
+            inventory = json.loads(row["data_json"])
+            total += Decimal(inventory["cost_usd"]) + Decimal(inventory.get("dust_cost_usd", "0"))
+        return float(total)
 
+    @serialized_store_operation
     async def upsert_order_fill(self, fill: OrderFillRow) -> bool:
         """Insert one immutable execution, or enrich its previously unknown costs."""
         if self._db is None:
@@ -835,7 +885,7 @@ class PersistenceStore:
                     f"UPDATE order_fills SET {', '.join(f'{name} = ?' for name in updates)} WHERE {where}",
                     (*updates.values(), *key),
                 )
-                await self._db.commit()
+                await self._commit()
             return False
         columns = ", ".join(values)
         placeholders = ", ".join("?" for _ in values)
@@ -844,11 +894,12 @@ class PersistenceStore:
             "ON CONFLICT(network, product_family, venue, symbol, trade_id) DO NOTHING",
             tuple(values.values()),
         )
-        await self._db.commit()
+        await self._commit()
         if not cursor.rowcount:
             return await self.upsert_order_fill(fill)
         return True
 
+    @serialized_store_operation
     async def get_order_fills(
         self,
         *,
@@ -874,6 +925,7 @@ class PersistenceStore:
         cursor = await self._db.execute(sql + " ORDER BY exchange_timestamp, trade_id", tuple(filters.values()))
         return [OrderFillRow(**dict(row)) for row in await cursor.fetchall()]
 
+    @serialized_store_operation
     async def has_incomplete_order_accounting(self) -> bool:
         """Report unknown fill costs or missing facts for native-quantity legs."""
         if self._db is None:
@@ -896,6 +948,7 @@ class PersistenceStore:
 
     # ── Instruments Cache ────────────────────────────────────
 
+    @serialized_store_operation
     async def save_instrument_rows(self, rows: list[InstrumentRow]) -> int:
         """Upsert instrument rows into the cache. Returns count saved."""
         if self._db is None:
@@ -934,9 +987,10 @@ class PersistenceStore:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             values,
         )
-        await self._db.commit()
+        await self._commit()
         return len(values)
 
+    @serialized_store_operation
     async def load_instruments_by_query(
         self,
         *,
@@ -1006,6 +1060,7 @@ class PersistenceStore:
             )
         return results
 
+    @serialized_store_operation
     async def clear_instruments(self, venue: str | None = None, network: str | None = None) -> int:
         """Clear cached instruments, optionally scoped to one venue."""
         if self._db is None:
@@ -1015,9 +1070,10 @@ class PersistenceStore:
         if filters:
             sql += " WHERE " + " AND ".join(f"{name} = ?" for name in filters)
         cursor = await self._db.execute(sql, tuple(filters.values()))
-        await self._db.commit()
+        await self._commit()
         return cursor.rowcount
 
+    @serialized_store_operation
     async def instrument_cache_age(self) -> str | None:
         """Return ISO 8601 timestamp of the most recent cache write, or None."""
         if self._db is None:
@@ -1028,6 +1084,7 @@ class PersistenceStore:
 
     # ── Funding rate snapshots ───────────────────────────────
 
+    @serialized_store_operation
     async def insert_funding_snapshot(
         self,
         venue: str,
@@ -1045,8 +1102,9 @@ class PersistenceStore:
             "VALUES (?, ?, ?, ?, ?, datetime('now'))",
             (venue, symbol, funding_rate, mark_price, next_funding_time),
         )
-        await self._db.commit()
+        await self._commit()
 
+    @serialized_store_operation
     async def get_latest_funding_rates(
         self,
     ) -> list[dict]:
@@ -1063,6 +1121,7 @@ class PersistenceStore:
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
+    @serialized_store_operation
     async def get_funding_history(
         self,
         venue: str,
@@ -1081,6 +1140,7 @@ class PersistenceStore:
 
     # ── Watch candles (price-watch sliding window) ──────────
 
+    @serialized_store_operation
     async def upsert_watch_candle(
         self,
         asset: str,
@@ -1100,8 +1160,9 @@ class PersistenceStore:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (asset, venue, interval, ts, open_px, high_px, low_px, close_px),
         )
-        await self._db.commit()
+        await self._commit()
 
+    @serialized_store_operation
     async def upsert_watch_candles(self, rows: list[tuple]) -> int:
         """Bulk upsert many candlestick rows in one transaction.
 
@@ -1116,9 +1177,10 @@ class PersistenceStore:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
-        await self._db.commit()
+        await self._commit()
         return len(rows)
 
+    @serialized_store_operation
     async def get_watch_candles(self, asset: str, venue: str, since_ts: str, interval: str = "5m") -> list[dict]:
         """Return candles for one (asset, venue, interval) with ts >= since_ts, ascending."""
         if self._db is None:
@@ -1130,6 +1192,7 @@ class PersistenceStore:
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
+    @serialized_store_operation
     async def get_latest_watch_candle(self, asset: str, venue: str, interval: str = "5m") -> dict | None:
         """Return the most recent candlestick for one (asset, venue, interval), or None."""
         if self._db is None:
@@ -1141,6 +1204,7 @@ class PersistenceStore:
         row = await cursor.fetchone()
         return dict(row) if row else None
 
+    @serialized_store_operation
     async def get_earliest_watch_candle(self, asset: str, venue: str, interval: str = "5m") -> dict | None:
         """Return the oldest candlestick for one (asset, venue, interval), or None."""
         if self._db is None:
@@ -1154,6 +1218,7 @@ class PersistenceStore:
 
     # ── Derived candles (coarse aggregated from the base 5m series) ──
 
+    @serialized_store_operation
     async def upsert_derived_candles(self, rows: list[tuple]) -> int:
         """Bulk upsert aggregated coarse bars in one transaction.
 
@@ -1168,9 +1233,10 @@ class PersistenceStore:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
-        await self._db.commit()
+        await self._commit()
         return len(rows)
 
+    @serialized_store_operation
     async def get_derived_candles(self, asset: str, venue: str, interval: str, since_ts: str) -> list[dict]:
         """Return derived candles for one (asset, venue, interval) with ts >= since_ts, ascending."""
         if self._db is None:
@@ -1182,6 +1248,7 @@ class PersistenceStore:
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
+    @serialized_store_operation
     async def get_latest_derived_candle(self, asset: str, venue: str, interval: str) -> dict | None:
         """Return the most recent derived candle for one (asset, venue, interval), or None."""
         if self._db is None:
@@ -1193,6 +1260,7 @@ class PersistenceStore:
         row = await cursor.fetchone()
         return dict(row) if row else None
 
+    @serialized_store_operation
     async def get_earliest_derived_candle(self, asset: str, venue: str, interval: str) -> dict | None:
         """Return the oldest derived candle for one (asset, venue, interval), or None."""
         if self._db is None:
@@ -1206,6 +1274,7 @@ class PersistenceStore:
 
     # ── Trade log (manual per-order journal) ─────────────────────
 
+    @serialized_store_operation
     async def record_trade(
         self,
         trade_id: str,
@@ -1222,20 +1291,14 @@ class PersistenceStore:
         strategy: str | None = None,
         reason: str | None = None,
         note: str | None = None,
+        matched_buy_id: str | None = None,
     ) -> None:
-        """Record one manual trade. A sell with no explicit pnl auto-matches the
-        most recent unmatched buy for that symbol and computes pnl."""
+        """Insert the supplied journal facts without interpreting or replacing them."""
         if self._db is None:
             return
         ts = ts or datetime.now(timezone.utc).isoformat()
-        matched_buy_id = None
-        if side == "sell" and pnl_usd is None:
-            buy = await self._find_unmatched_buy(symbol)
-            if buy is not None:
-                matched_buy_id = buy["id"]
-                pnl_usd = (price - buy["price"]) * qty - (fee_usd or 0.0) - (buy.get("fee_usd") or 0.0)
         await self._db.execute(
-            "INSERT OR REPLACE INTO trades "
+            "INSERT INTO trades "
             "(id, ts, venue, symbol, tag, side, qty, price, notional_usd, fee_usd, pnl_usd, "
             " strategy, reason, note, matched_buy_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
@@ -1257,32 +1320,44 @@ class PersistenceStore:
                 ts,
             ),
         )
-        await self._db.commit()
+        await self._commit()
 
-    async def _find_unmatched_buy(self, symbol: str) -> dict | None:
-        """Return the most recent buy for ``symbol`` not yet matched to a sell."""
+    @serialized_store_operation
+    async def find_unmatched_trade(
+        self, *, symbol: str, venue: str | None, side: str, qty: float, before_ts: str
+    ) -> dict | None:
+        """Read the latest unreferenced row matching explicit caller constraints."""
         if self._db is None:
             return None
         cursor = await self._db.execute(
-            "SELECT * FROM trades WHERE symbol = ? AND side = 'buy' "
-            "AND id NOT IN (SELECT matched_buy_id FROM trades WHERE side='sell' "
-            "AND matched_buy_id IS NOT NULL) ORDER BY ts DESC LIMIT 1",
-            (symbol,),
+            "SELECT * FROM trades WHERE symbol = ? AND venue IS ? AND side = ? AND qty = ? "
+            "AND julianday(ts) <= julianday(?) "
+            "AND id NOT IN (SELECT matched_buy_id FROM trades WHERE matched_buy_id IS NOT NULL) "
+            "ORDER BY julianday(ts) DESC, id DESC LIMIT 1",
+            (symbol, venue, side, qty, before_ts),
         )
         row = await cursor.fetchone()
         return dict(row) if row else None
 
-    async def list_trades(self, tag: str | None = None, limit: int = 200) -> list[dict]:
+    @serialized_store_operation
+    async def list_trades(self, tag: str | None = None, limit: int | None = 200) -> list[dict]:
         """Return trade-log rows newest-first, optionally filtered by tag."""
         if self._db is None:
             return []
-        if tag is None:
-            cursor = await self._db.execute("SELECT * FROM trades ORDER BY ts DESC LIMIT ?", (limit,))
-        else:
-            cursor = await self._db.execute("SELECT * FROM trades WHERE tag = ? ORDER BY ts DESC LIMIT ?", (tag, limit))
+        sql = "SELECT * FROM trades"
+        args = []
+        if tag is not None:
+            sql += " WHERE tag = ?"
+            args.append(tag)
+        sql += " ORDER BY julianday(ts) DESC, id DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            args.append(limit)
+        cursor = await self._db.execute(sql, args)
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
+    @serialized_store_operation
     async def get_trade(self, trade_id: str) -> dict | None:
         """Return one trade by id, or None."""
         if self._db is None:
@@ -1291,16 +1366,18 @@ class PersistenceStore:
         row = await cursor.fetchone()
         return dict(row) if row else None
 
+    @serialized_store_operation
     async def delete_trade(self, trade_id: str) -> int:
         """Delete one trade by id. Returns rows deleted."""
         if self._db is None:
             return 0
         cursor = await self._db.execute("DELETE FROM trades WHERE id = ?", (trade_id,))
-        await self._db.commit()
+        await self._commit()
         return cursor.rowcount
 
     # ── Telegram subscribers (dynamic watch recipients) ──────────
 
+    @serialized_store_operation
     async def add_subscriber(self, chat_id: str) -> None:
         """Add a chat_id to the Telegram broadcast list (idempotent)."""
         if self._db is None:
@@ -1309,16 +1386,18 @@ class PersistenceStore:
             "INSERT OR IGNORE INTO telegram_subscribers (chat_id, added_at) VALUES (?, ?)",
             (chat_id, datetime.now(timezone.utc).isoformat()),
         )
-        await self._db.commit()
+        await self._commit()
 
+    @serialized_store_operation
     async def remove_subscriber(self, chat_id: str) -> int:
         """Remove a chat_id. Returns rows deleted."""
         if self._db is None:
             return 0
         cursor = await self._db.execute("DELETE FROM telegram_subscribers WHERE chat_id = ?", (chat_id,))
-        await self._db.commit()
+        await self._commit()
         return cursor.rowcount
 
+    @serialized_store_operation
     async def list_subscribers(self) -> list[str]:
         """Return all dynamically-subscribed chat ids."""
         if self._db is None:
@@ -1329,6 +1408,7 @@ class PersistenceStore:
 
     # ── Hedged positions ────────────────────────────────────
 
+    @serialized_store_operation
     async def create_hedged_position(
         self,
         position_id: str,
@@ -1362,8 +1442,9 @@ class PersistenceStore:
                 rate_b,
             ),
         )
-        await self._db.commit()
+        await self._commit()
 
+    @serialized_store_operation
     async def get_open_hedged_positions(self) -> list[dict]:
         if self._db is None:
             return []
@@ -1371,6 +1452,7 @@ class PersistenceStore:
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
+    @serialized_store_operation
     async def close_hedged_position(
         self,
         position_id: str,
@@ -1383,10 +1465,11 @@ class PersistenceStore:
             "closed_at = datetime('now') WHERE position_id = ?",
             (intent_close, position_id),
         )
-        await self._db.commit()
+        await self._commit()
 
     # ── Cross-venue arbitrage cycles ────────────────────────
 
+    @serialized_store_operation
     async def create_arbitrage_cycle(self, **fields) -> None:
         """Insert one arbitrage cycle using primitive scalar fields."""
         if self._db is None:
@@ -1437,8 +1520,9 @@ class PersistenceStore:
             f"INSERT INTO arbitrage_cycles ({', '.join(columns)}) VALUES ({placeholders})",
             tuple(values[column] for column in columns),
         )
-        await self._db.commit()
+        await self._commit()
 
+    @serialized_store_operation
     async def get_arbitrage_cycle(self, cycle_id: str) -> dict | None:
         """Return one arbitrage cycle row, or ``None``."""
         if self._db is None:
@@ -1447,6 +1531,7 @@ class PersistenceStore:
         row = await cursor.fetchone()
         return dict(row) if row else None
 
+    @serialized_store_operation
     async def list_arbitrage_cycles(self, *, status: str | None = None, limit: int = 100) -> list[dict]:
         """Return arbitrage cycles newest first, optionally filtered by status."""
         if self._db is None:
@@ -1460,6 +1545,7 @@ class PersistenceStore:
             )
         return [dict(row) for row in await cursor.fetchall()]
 
+    @serialized_store_operation
     async def update_arbitrage_cycle(self, cycle_id: str, **fields) -> None:
         """Update selected cycle fields and refresh ``updated_at``."""
         if self._db is None:
@@ -1494,8 +1580,9 @@ class PersistenceStore:
         )
         if cursor.rowcount != 1:
             raise ValueError(f"Arbitrage cycle '{cycle_id}' does not exist")
-        await self._db.commit()
+        await self._commit()
 
+    @serialized_store_operation
     async def create_arbitrage_cycle_leg(self, **fields) -> None:
         """Insert one leg for an arbitrage cycle."""
         if self._db is None:
@@ -1534,8 +1621,9 @@ class PersistenceStore:
             f"INSERT INTO arbitrage_cycle_legs ({', '.join(columns)}) VALUES ({placeholders})",
             tuple(values[column] for column in columns),
         )
-        await self._db.commit()
+        await self._commit()
 
+    @serialized_store_operation
     async def get_arbitrage_cycle_legs(self, cycle_id: str) -> list[dict]:
         """Return legs for a cycle in insertion order."""
         if self._db is None:
@@ -1545,6 +1633,7 @@ class PersistenceStore:
         )
         return [dict(row) for row in await cursor.fetchall()]
 
+    @serialized_store_operation
     async def get_arbitrage_cycle_leg(self, leg_id: str) -> dict | None:
         """Return one arbitrage cycle leg, or ``None``."""
         if self._db is None:
@@ -1553,6 +1642,7 @@ class PersistenceStore:
         row = await cursor.fetchone()
         return dict(row) if row else None
 
+    @serialized_store_operation
     async def update_arbitrage_cycle_leg(self, leg_id: str, **fields) -> None:
         """Update selected fields on an arbitrage cycle leg."""
         if self._db is None:
@@ -1585,8 +1675,9 @@ class PersistenceStore:
         )
         if cursor.rowcount != 1:
             raise ValueError(f"Arbitrage leg '{leg_id}' does not exist")
-        await self._db.commit()
+        await self._commit()
 
+    @serialized_store_operation
     async def insert_arbitrage_fill(self, **fields) -> bool:
         """Insert a fill idempotently; return ``False`` for a duplicate trade."""
         if self._db is None:
@@ -1621,9 +1712,10 @@ class PersistenceStore:
             "ON CONFLICT(venue, trade_id) DO NOTHING",
             tuple(values[column] for column in columns),
         )
-        await self._db.commit()
+        await self._commit()
         return cursor.rowcount == 1
 
+    @serialized_store_operation
     async def get_arbitrage_fills(self, cycle_id: str, leg_id: str | None = None) -> list[dict]:
         """Return fills for a cycle, optionally restricted to one leg."""
         if self._db is None:
@@ -1639,17 +1731,19 @@ class PersistenceStore:
             )
         return [dict(row) for row in await cursor.fetchall()]
 
+    @serialized_store_operation
     async def list_unfinished_arbitrage_cycles(self) -> list[dict]:
         """Return cycles that need execution recovery after a restart."""
         if self._db is None:
             raise RuntimeError("Store not initialized. Call initialize() first.")
         cursor = await self._db.execute(
-            "SELECT * FROM arbitrage_cycles WHERE status NOT IN ('CLOSED', 'MANUAL_REVIEW') ORDER BY created_at"
+            "SELECT * FROM arbitrage_cycles WHERE status NOT IN ('CLOSED', 'REJECTED', 'MANUAL_REVIEW') ORDER BY created_at"
         )
         return [dict(row) for row in await cursor.fetchall()]
 
     # ── Cleanup ──────────────────────────────────────────────
 
+    @serialized_store_operation
     async def close(self) -> None:
         """Close the SQLite connection."""
         if self._db is not None:

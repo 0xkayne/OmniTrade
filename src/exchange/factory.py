@@ -53,8 +53,15 @@ class ExchangeFactory:
         """
         exchanges = {}
 
+        async def close_created(created):
+            outcomes = await asyncio.gather(*(item.close() for item in created), return_exceptions=True)
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    logger.warning("Exchange initialization cleanup failed (%s)", type(outcome).__name__)
+
         for name, config in exchange_configs.items():
             if config.get("enabled", False):
+                exchange = None
                 try:
                     # 如果指定了目标网络，覆盖配置中的 default_network
                     if target_network:
@@ -62,6 +69,7 @@ class ExchangeFactory:
                         config["default_network"] = target_network.value
 
                     exchange = ExchangeFactory.create_exchange(name, config, secrets.get(name, {}))
+                    exchange.execution_account_id = str(config.get("account_id", "default"))
                     await asyncio.wait_for(exchange.connect(), timeout=CONNECT_TIMEOUT_SECONDS)
 
                     # 简洁输出网络信息（走日志 stderr，避免污染 --json 的 stdout）
@@ -69,13 +77,21 @@ class ExchangeFactory:
                     logger.info("✅ %s: %s", name, network_info["network"])
 
                     exchanges[name] = exchange
-                except asyncio.TimeoutError:
-                    logger.error("❌ %s: connect timed out after %ss", name, CONNECT_TIMEOUT_SECONDS)
+                except BaseException as exc:
+                    if exchange is not None:
+                        await close_created([exchange])
+                    if not isinstance(exc, Exception):
+                        await close_created(exchanges.values())
+                        raise
+                    detail = (
+                        f"connect timed out after {CONNECT_TIMEOUT_SECONDS}s"
+                        if isinstance(exc, asyncio.TimeoutError)
+                        else f"exchange initialization failed ({type(exc).__name__})"
+                    )
+                    # Transport exceptions may include signed URLs or echoed credentials.
+                    logger.error("%s: %s", name, detail)
                     if fail_fast:
-                        raise RuntimeError(f"{name}: connect timed out after {CONNECT_TIMEOUT_SECONDS}s") from None
-                except Exception as e:
-                    logger.error("❌ %s: %s", name, e)
-                    if fail_fast:
-                        raise RuntimeError(f"{name}: exchange initialization failed: {e}") from e
+                        await close_created(exchanges.values())
+                        raise RuntimeError(f"{name}: {detail}") from None
 
         return exchanges

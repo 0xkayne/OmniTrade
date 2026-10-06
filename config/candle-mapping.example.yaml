@@ -1,0 +1,9 @@
+# Only use identities verified against the origin of the old cache.
+# Omit any series whose network or product is unknown.
+candles:
+  - asset: BTC
+    network: testnet
+    venue: binance
+    market_type: perp
+    venue_symbol: BTC/USDT:USDT
+    interval: 5m

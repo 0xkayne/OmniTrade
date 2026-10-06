@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from math import isfinite
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -59,6 +60,9 @@ class FundingRateCache:
         perp_by_venue: dict[str, list[str]] = {}
         for inst in instruments:
             if inst.market_type == "perp":
+                exchange = self._exchanges.get(inst.venue)
+                if exchange is not None and getattr(exchange, "network_type", inst.network) != inst.network:
+                    raise ValueError(f"Funding network mismatch: {inst.instrument_key}")
                 perp_by_venue.setdefault(inst.venue, []).append(inst.venue_symbol)
 
         tasks = []
@@ -69,7 +73,7 @@ class FundingRateCache:
             tasks.append(self._refresh_venue(exchange, venue, symbols))
 
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*tasks)
 
     async def _refresh_venue(self, exchange, venue: str, symbols: list[str]) -> None:
         now = time.monotonic()
@@ -81,11 +85,22 @@ class FundingRateCache:
 
         if isinstance(fr_data, dict):
             for sym in symbols:
-                entry = fr_data.get(sym, {}) if isinstance(fr_data, dict) else {}
-                fr = entry.get("fundingRate")
+                entry = fr_data.get(sym) or {}
+                if not isinstance(entry, dict):
+                    logger.warning("Malformed funding rate payload for %s:%s", venue, sym)
+                    continue
+                raw_rate = entry.get("fundingRate")
+                try:
+                    fr = float(raw_rate) if raw_rate is not None else None
+                except (TypeError, ValueError):
+                    fr = None
+                if fr is not None and not isfinite(fr):
+                    fr = None
+                if raw_rate is not None and fr is None:
+                    logger.warning("Invalid funding rate for %s:%s", venue, sym)
                 nft = entry.get("nextFundingTimestamp")
                 next_ft = None
-                if isinstance(nft, (int, float)) and nft > 0:
+                if isinstance(nft, (int, float)) and isfinite(nft) and nft > 0:
                     next_ft = float(nft) / 1000.0
                 self._entries[(venue, sym)] = _Entry(
                     funding_rate=fr,

@@ -45,7 +45,7 @@ class PairMatcher:
             instruments = [
                 i
                 for i in self._registry.list_instruments(base=base, market_type="perp")
-                if i.listing_status == "trading" and not i.is_inverse and i.contract_size == 1
+                if i.listing_status == "trading" and not i.is_inverse
             ]
             if len(instruments) < 2:
                 continue

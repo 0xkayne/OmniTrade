@@ -17,6 +17,8 @@ def get_strategy(name: str, **params) -> Strategy:
     if name not in _REGISTRY:
         import src.strategy.algos  # noqa: F401  (triggers registration)
 
+    if name not in _REGISTRY:
+        raise ValueError(f"Unknown strategy: {name}; available: {', '.join(sorted(_REGISTRY))}")
     cls = _REGISTRY[name]
     return cls(**params)
 

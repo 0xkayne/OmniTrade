@@ -11,6 +11,7 @@ import asyncio
 import json
 import math
 import time
+from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -26,7 +27,7 @@ from src.exchange.order import (
     parse_order_snapshot,
 )
 from src.market.asset import Asset
-from src.market.instrument import Instrument
+from src.market.instrument import Instrument, NetworkType
 
 try:  # optional at import time so public market reads still work in minimal envs
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -176,6 +177,9 @@ class ArcusExchange(BaseExchange):
 
     def has_credentials(self, instrument: Instrument | None = None) -> bool:
         return bool(self.api_key and self._signer is not None)
+
+    def switch_network(self, network: NetworkType) -> bool:
+        raise ValueError("Arcus: changing network requires a new adapter and matching credentials")
 
     async def connect(self) -> None:
         await self._load_markets()
@@ -707,7 +711,13 @@ class ArcusExchange(BaseExchange):
     async def submit_order(self, request: OrderRequest, instrument: Instrument) -> OrderSnapshot:
         snapshot = await super().submit_order(request, instrument)
         if snapshot.order_id and snapshot.filled_qty_native is not None and snapshot.filled_qty_native > 0:
-            return await self.fetch_order_snapshot(request, instrument, snapshot.order_id)
+            try:
+                return await self.fetch_order_snapshot(request, instrument, snapshot.order_id)
+            except Exception as exc:
+                self.logger.warning(
+                    "Arcus:%s: accepted order needs reconciliation (%s)", request.symbol, type(exc).__name__
+                )
+                return replace(snapshot, status="unknown")
         return snapshot
 
     async def fetch_order_snapshot(
@@ -718,10 +728,17 @@ class ArcusExchange(BaseExchange):
             if order_id is not None
             else await self.fetch_order_by_client_id(request.client_order_id, request.symbol)
         )
+        self._validate_order_response(order, request, order_id)
         if order.get("id") and order.get("filled") is not None and order["filled"] > 0:
             trades = await self.fetch_my_trades(request.symbol)
             order["trades"] = [trade for trade in trades if str(trade.get("orderId")) == str(order["id"])]
-        return parse_order_snapshot(order, instrument)
+        snapshot = parse_order_snapshot(order, instrument)
+        if snapshot.filled_qty_native and (
+            abs(sum(fill["amount"] for fill in snapshot.fills) - snapshot.filled_qty_native) > 1e-12
+            or any(fill["id"] is None or fill["timestamp"] is None for fill in snapshot.fills)
+        ):
+            snapshot = replace(snapshot, status="unknown")
+        return snapshot
 
     async def fetch_order_by_client_id(
         self, client_order_id: str, symbol: str | None = None, params: dict | None = None
@@ -829,16 +846,23 @@ class ArcusExchange(BaseExchange):
         self._subscriptions[key] = message
         await self._websocket.send(json.dumps(message, separators=(",", ":")))
 
-    async def _next_ws_event(self, channel: str) -> dict:
-        queue = self._ws_queues.get(channel)
+    async def _next_ws_event(self, channel: str, market: str | None = None) -> dict:
+        key = f"{channel}:{market}" if market else channel
+        queue = self._ws_queues.get(key)
         if queue is None:
-            queue = self._ws_queues.setdefault(channel, asyncio.Queue())
+            queue = self._ws_queues.setdefault(key, asyncio.Queue())
         # Tests and older callers may seed the compatibility queue directly.
         while True:
             if self._ws_queue is not None and not self._ws_queue.empty():
                 event = await self._ws_queue.get()
             else:
                 event = await queue.get()
+            if market:
+                observed = event.get("id") or event.get("market")
+                if observed is not None and observed != market:
+                    target = self._ws_queues.setdefault(f"{channel}:{observed}", asyncio.Queue())
+                    await target.put(event)
+                    continue
             if event.get("channel") in (None, channel):
                 if channel in {"orders", "userFills"} and (
                     ("id" in event and str(event["id"]).lower() != str(self.master_wallet_address).lower())
@@ -888,7 +912,7 @@ class ArcusExchange(BaseExchange):
         await self.subscribe_orderbook_updates(symbol, options)
         market = self._market(symbol).venue_symbol
         while True:
-            event = await self._next_ws_event("l2OrderbookUpdates")
+            event = await self._next_ws_event("l2OrderbookUpdates", market)
             contents = event.get("contents", event)
             if not isinstance(contents, dict):
                 continue
@@ -901,7 +925,7 @@ class ArcusExchange(BaseExchange):
             if sequence is not None:
                 sequence = int(sequence)
                 previous = self._orderbook_sequences.get(market)
-                if event.get("type") == "subscribed" or previous is None:
+                if is_snapshot or previous is None:
                     self._orderbook_sequences[market] = sequence
                     self._orderbook_books[market] = self._normalize_orderbook(contents)
                 elif sequence <= previous:
@@ -931,9 +955,15 @@ class ArcusExchange(BaseExchange):
                 channel = message.get("channel")
                 contents = message.get("contents", message.get("data", message))
                 rows = contents if isinstance(contents, list) else [contents]
-                queue = self._ws_queues.setdefault(channel or "_unknown", asyncio.Queue())
                 for row in rows:
                     if isinstance(row, dict):
+                        key = channel or "_unknown"
+                        if channel in {"l2Orderbook", "l2OrderbookUpdates"}:
+                            market = message.get("id") or message.get("market") or row.get("marketDisplayName")
+                            if not market:
+                                continue
+                            key = f"{channel}:{market}"
+                        queue = self._ws_queues.setdefault(key, asyncio.Queue())
                         event = {
                             "channel": channel,
                             "type": message.get("type"),
@@ -959,9 +989,8 @@ class ArcusExchange(BaseExchange):
         for message in self._subscriptions.values():
             if message.get("channel") == "l2OrderbookUpdates":
                 self._orderbook_needs_snapshot.add(message["id"])
-        for channel in ("l2Orderbook", "l2OrderbookUpdates"):
-            queue = self._ws_queues.get(channel)
-            if queue is not None:
+        for key, queue in self._ws_queues.items():
+            if key.split(":", 1)[0] in {"l2Orderbook", "l2OrderbookUpdates"}:
                 while not queue.empty():
                     queue.get_nowait()
         try:
@@ -996,8 +1025,12 @@ class ArcusExchange(BaseExchange):
             await asyncio.gather(self._ws_reader_task, return_exceptions=True)
             self._ws_reader_task = None
         await super().close()
+        self._subscriptions.clear()
+        self._orderbook_sequences.clear()
+        self._orderbook_books.clear()
+        self._orderbook_needs_snapshot.clear()
 
-    async def _request(self, method: str, endpoint: str, *, authenticated: bool = False, **kwargs) -> dict:
+    async def _request(self, method: str, endpoint: str, *, authenticated: bool = False, **kwargs) -> dict | list:
         session = await self._ensure_session()
         headers = dict(kwargs.pop("headers", {}) or {})
         if authenticated:
@@ -1009,14 +1042,17 @@ class ArcusExchange(BaseExchange):
                 try:
                     data = await response.json()
                 except (aiohttp.ContentTypeError, ValueError):
-                    data = {"error": await response.text()}
+                    if response.status < 400:
+                        raise ArcusError("invalid JSON response", endpoint=endpoint) from None
+                    data = {}
                 if response.status >= 400:
-                    raise ArcusError(
-                        str(data.get("error", data)), endpoint=endpoint, code=str(data.get("code", response.status))
-                    )
-                return data if isinstance(data, dict) else {"data": data}
+                    # Error bodies can echo the signed payload or authentication headers.
+                    raise ArcusError("request rejected", endpoint=endpoint, code=str(response.status))
+                if not isinstance(data, (dict, list)):
+                    raise ArcusError("invalid response shape", endpoint=endpoint)
+                return data
         except aiohttp.ClientError as exc:
-            raise ArcusError(str(exc), endpoint=endpoint) from exc
+            raise ArcusError(f"transport failed ({type(exc).__name__})", endpoint=endpoint) from None
 
     def _market_id(self, market: Instrument | None) -> int:
         if market is None:

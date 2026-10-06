@@ -1,0 +1,20 @@
+# Runtime paths/accounts come from the shared --config profile.
+# A stable task_id owns its inventory across restarts.
+task_id: pair-band-spot
+strategy: pair_band
+timeframe: 5m
+per_trade_usd: 100
+interval_seconds: 60
+window_days: 5
+mtf_interval: 1d
+mtf_sma: 10
+strategy_params:
+  buy_drawdown_pct: 0.10
+  sell_rise_pct: 0.15
+  window_days: 5
+  cooldown_hours: 6
+instruments:
+  - venue: binance
+    base: BTC
+    quote_preference: [USDT]
+    market_type: spot

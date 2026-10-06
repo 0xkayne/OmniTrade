@@ -59,11 +59,19 @@ class Planner:
 
         # Phase 1: resolve instruments for all venues (CPU-only, sequential).
         phase1: list[_PlanCandidate] = []
+        explicit = {leg.instrument.venue: leg for leg in intent.legs}
         for venue, split_ratio in intent.split.items():
             lc = intent.get_leg_config(venue)
             leg_product = lc.resolve_product(intent.product)
             leg_side = lc.resolve_side(intent.side)
             leg_leverage = lc.resolve_leverage(intent.leverage)
+            requested = explicit.get(venue)
+            if requested:
+                leg_product, leg_side, leg_leverage = (
+                    requested.instrument.market_type,
+                    requested.side,
+                    requested.leverage,
+                )
 
             instrument = self._registry.find_one(
                 base=intent.base,
@@ -75,6 +83,20 @@ class Planner:
                 if leg_product == "perp"
                 else None,
             )
+            if requested:
+                instrument = next(
+                    (
+                        item
+                        for item in self._registry.list_instruments()
+                        if item.instrument_key == requested.instrument.instrument_key
+                    ),
+                    None,
+                )
+                if instrument is not None and any(
+                    getattr(instrument, key) != getattr(requested.instrument, key)
+                    for key in ("contract_size", "is_inverse", "quantity_unit", "qty_step", "price_step")
+                ):
+                    instrument = None
             if instrument is None:
                 rejected_venues.append((venue, f"no instrument for base={intent.base} market={leg_product}"))
                 continue
@@ -134,9 +156,31 @@ class Planner:
             if timing:
                 timing.mark(f"plan.{venue}.cpu")
             position = None
+            requested = explicit.get(venue)
             try:
                 notional = self._compute_notional(intent.total_notional_usd or 0, split_ratio)
-                if intent.close_all:
+                if requested:
+                    if requested.quantity_native is not None:
+                        quantity = requested.quantity_native
+                        qty_native = compute_leg_qty(instrument, quantity)
+                        if abs(qty_native - requested.quantity_native) > 1e-12 and not (
+                            instrument.market_type == "spot" and requested.position_effect == "close"
+                        ):
+                            raise ValueError("quantity_native does not satisfy the venue quantity step")
+                        notional = instrument.quote_notional(qty_native, quote.mid_price)
+                    else:
+                        notional = requested.notional_usd
+                        sizing_price = quote.mid_price
+                        if requested.side == "buy":
+                            sizing_price *= (
+                                1 + (intent.max_slippage_pct if intent.max_slippage_pct is not None else 0.5) / 100
+                            )
+                            if requested.limit_price is not None:
+                                sizing_price = min(sizing_price, requested.limit_price)
+                        qty_native = compute_leg_qty(
+                            instrument, instrument.native_qty_from_notional(notional, sizing_price)
+                        )
+                elif intent.close_all:
                     exchange = self._exchanges.get(venue)
                     if exchange is None or not exchange.order_capabilities(instrument).has_position_validation:
                         raise ValueError(f"{venue}: close_all requires position validation")
@@ -147,7 +191,9 @@ class Planner:
                         raise ValueError("close_all position exceeds the supplied notional cap")
                 elif intent.quantity_native is not None:
                     qty_native = intent.quantity_native
-                    if abs(compute_leg_qty(instrument, qty_native) - qty_native) > 1e-12:
+                    if abs(compute_leg_qty(instrument, qty_native) - qty_native) > 1e-12 and not (
+                        instrument.market_type == "spot" and intent.position_effect == "close"
+                    ):
                         raise ValueError("quantity_native does not satisfy the venue quantity step")
                     if instrument.quote_notional(qty_native, quote.mid_price) > notional + 1e-8:
                         raise ValueError("quantity_native exceeds total_notional_usd cap")
@@ -155,6 +201,14 @@ class Planner:
                     qty_native = compute_leg_qty(
                         instrument, instrument.native_qty_from_notional(notional, quote.mid_price)
                     )
+                requested_qty_native = requested.quantity_native if requested else intent.quantity_native
+                if instrument.market_type == "spot" and intent.position_effect == "close":
+                    requested_qty_native = requested_qty_native or qty_native
+                    quantity = requested_qty_native
+                    if self._exchanges[venue].order_capabilities(instrument).spot_sell_fee_in_base:
+                        quantity /= 1 + instrument.taker_fee_rate
+                    qty_native = compute_leg_qty(instrument, quantity)
+                    notional = instrument.quote_notional(qty_native, quote.mid_price)
             except Exception as exc:
                 reason = (
                     str(exc)
@@ -239,6 +293,12 @@ class Planner:
                 estimated_spread_pct=quote.spread_pct,
                 estimated_cost_usd=estimated_cost_usd,
                 leverage=leg_leverage,
+                request_leg_id=requested.leg_id if requested else "",
+                limit_price=requested.limit_price if requested else None,
+                requested_qty_native=requested_qty_native,
+                notional_cap_usd=requested.notional_usd if requested and requested.side == "buy" else None,
+                owner=intent.owner,
+                task_id=intent.task_id,
                 funding_rate=quote.funding_rate,
                 next_funding_time=quote.next_funding_time,
                 selection_log=[
@@ -257,6 +317,17 @@ class Planner:
         if not legs:
             rejection_reasons.append("no legs could be planned")
 
+        if intent.schema_version == 2 and len(legs) > 1:
+            from decimal import Decimal
+
+            quantities = {
+                Decimal(str(leg.instrument.contract_size)) * Decimal(str(leg.native_qty))
+                if leg.instrument.quantity_unit == "contracts"
+                else Decimal(str(leg.native_qty))
+                for leg in legs
+            }
+            if any(leg.instrument.is_inverse for leg in legs) or len(quantities) != 1:
+                rejection_reasons.append("multi-leg execution requires exactly matched linear base quantities")
         # Aggregate stats
         if legs:
             total_notional = sum(leg.planned_notional_usd for leg in legs)

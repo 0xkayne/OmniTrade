@@ -1,9 +1,10 @@
 from .executor import ExecutionResult, Executor, LegExecution
-from .intent import Intent
+from .intent import Intent, IntentLeg
 from .orchestrator import Orchestrator
 from .plan import Plan, PlannedLeg
 from .planner import Planner
 from .reconciler import LegReconciliation, Reconciler, ReconciliationResult
+from .result import IntentLegResult, IntentResult
 from .state_machine import (
     BLOCKING_STATE,
     INTENT_STATES,
@@ -24,6 +25,9 @@ __all__ = [
     "Executor",
     # Types
     "Intent",
+    "IntentLeg",
+    "IntentLegResult",
+    "IntentResult",
     "LegExecution",
     "LegReconciliation",
     "Orchestrator",

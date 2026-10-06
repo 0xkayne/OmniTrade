@@ -19,6 +19,7 @@ class TestRiskValidator:
             store = MagicMock()
             store.get_daily_pnl = AsyncMock(return_value=None)
             store.get_venue_exposure = AsyncMock(return_value=None)
+            store.record_execution_admission = AsyncMock(return_value=True)
         else:
             if not isinstance(store.get_daily_pnl, AsyncMock):
                 store.get_daily_pnl = AsyncMock(return_value=None)
@@ -26,6 +27,22 @@ class TestRiskValidator:
                 store.get_venue_exposure = AsyncMock(return_value=None)
         store.has_incomplete_order_accounting = AsyncMock(return_value=False)
         return RiskValidator(store, config)
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"max_notional_per_intent": float("nan")},
+            {"daily_loss_limit_usd": float("inf")},
+            {"max_venue_exposure_usd": -1},
+            {"rate_limit": {"max_orders": 1.5}},
+            {"rate_limit": {"max_orders": True}},
+            {"rate_limit": {"window_seconds": float("nan")}},
+            {"rate_limit": {"window_seconds": 0}},
+        ],
+    )
+    def test_invalid_risk_controls_are_rejected(self, config):
+        with pytest.raises(ValueError):
+            self._make_validator(config)
 
     def _make_intent(self, total_notional_usd=1000.0):
         from src.coordinator.intent import Intent
@@ -121,15 +138,15 @@ class TestRiskValidator:
     # ── rate limiting ────────────────────────────────────────────
 
     @pytest.mark.asyncio
-    async def test_rate_limit_allows_up_to_limit(self):
-        validator = self._make_validator({"rate_limit": {"max_orders": 3, "window_seconds": 60}})
+    async def test_rate_limit_allows_up_to_limit(self, fake_store):
+        validator = self._make_validator({"rate_limit": {"max_orders": 3, "window_seconds": 60}}, store=fake_store)
         for _ in range(3):
             result = await validator.check(self._make_intent(), self._make_plan())
             assert result.is_allowed
 
     @pytest.mark.asyncio
-    async def test_rate_limit_rejects_exceeding(self):
-        validator = self._make_validator({"rate_limit": {"max_orders": 2, "window_seconds": 60}})
+    async def test_rate_limit_rejects_exceeding(self, fake_store):
+        validator = self._make_validator({"rate_limit": {"max_orders": 2, "window_seconds": 60}}, store=fake_store)
         await validator.check(self._make_intent(), self._make_plan())  # 1
         await validator.check(self._make_intent(), self._make_plan())  # 2
         result = await validator.check(self._make_intent(), self._make_plan())  # 3 → reject
@@ -137,8 +154,8 @@ class TestRiskValidator:
         assert any("rate limit" in f.lower() for f in result.failures)
 
     @pytest.mark.asyncio
-    async def test_rate_limit_expires_after_window(self):
-        validator = self._make_validator({"rate_limit": {"max_orders": 2, "window_seconds": 0.1}})
+    async def test_rate_limit_expires_after_window(self, fake_store):
+        validator = self._make_validator({"rate_limit": {"max_orders": 2, "window_seconds": 0.1}}, store=fake_store)
         await validator.check(self._make_intent(), self._make_plan())
         await validator.check(self._make_intent(), self._make_plan())
         # Window is 100ms — wait for it to expire
@@ -151,6 +168,7 @@ class TestRiskValidator:
     @pytest.mark.asyncio
     async def test_all_checks_pass_with_full_config(self):
         store = MagicMock()
+        store.record_execution_admission = AsyncMock(return_value=True)
         store.get_daily_pnl = AsyncMock(return_value=-100.0)
         store.get_venue_exposure = AsyncMock(return_value=200.0)
         validator = self._make_validator(

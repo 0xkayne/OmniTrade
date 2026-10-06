@@ -31,6 +31,67 @@ def test_invalid_filled_quantity_raises(quantity):
         parse_order_snapshot({"filled": quantity}, "BTC", "USDT")
 
 
+@pytest.mark.parametrize("fact", ["fee", "realizedPnl"])
+def test_incomplete_fill_still_rejects_nonfinite_accounting(fact):
+    trade = {"id": "trade", "amount": 1, "price": 100, "fee": {"cost": 0, "currency": "USD"}, "info": {}}
+    if fact == "fee":
+        trade["fee"]["cost"] = float("nan")
+    else:
+        trade["info"]["realizedPnl"] = "Infinity"
+    with pytest.raises(ValueError, match=r"fee|PnL"):
+        parse_order_snapshot({"id": "order", "filled": 2, "trades": [trade]}, "BTC", "USD")
+
+
+def test_conflicting_duplicate_trade_id_cannot_hide_exposure():
+    trade = {"id": "trade", "amount": 1, "price": 100}
+    with pytest.raises(ValueError, match="Conflicting trade"):
+        parse_order_snapshot({"id": "order", "filled": 1, "trades": [trade, dict(trade, amount=2)]}, "BTC", "USD")
+    snapshot = parse_order_snapshot({"filled": 1, "trades": [trade, trade]}, "BTC", "USD")
+    assert len(snapshot.fills) == 1
+    assert snapshot.filled_qty_native == 1
+
+
+@pytest.mark.parametrize("field,value", [("symbol", "ETH/USDT"), ("product", "perp")])
+async def test_order_request_identity_must_match_selected_instrument(field, value):
+    from dataclasses import replace
+
+    from src.exchange.mock import MockExchange
+    from src.exchange.order import OrderRequest
+    from tests.coordinator.conftest import make_btc_usdt_spot
+
+    adapter = MockExchange("binance")
+    instrument = make_btc_usdt_spot("binance")
+    request = OrderRequest(instrument.venue_symbol, "buy", 0.01, "limit", 50000, "client", "spot", "IOC")
+    with pytest.raises(ValueError, match="does not match instrument"):
+        await adapter.submit_order(replace(request, **{field: value}), instrument)
+    assert adapter.create_order_calls == []
+
+
+@pytest.mark.parametrize("adapter_kind", ["base", "ccxt"])
+@pytest.mark.parametrize("changed", [{"id": "other-order"}, {"clientOrderId": "other-client"}, {"symbol": "ETH/USDT"}])
+async def test_order_queries_reject_foreign_identity(adapter_kind, changed):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from src.exchange.ccxt import CCXTExchange
+    from src.exchange.mock import MockExchange
+    from src.exchange.order import OrderRequest
+    from tests.coordinator.conftest import make_btc_usdt_spot
+
+    instrument = make_btc_usdt_spot("binance")
+    request = OrderRequest(instrument.venue_symbol, "buy", 0.01, "limit", 50000, "client", "spot", "IOC")
+    response = {"id": "saved", "clientOrderId": "client", "symbol": request.symbol, "filled": 0, **changed}
+    if adapter_kind == "base":
+        adapter = MockExchange("binance")
+        adapter.fetch_order = AsyncMock(return_value=response)
+    else:
+        adapter = CCXTExchange.__new__(CCXTExchange)
+        adapter.name = "binance"
+        adapter.ccxt_exchange = SimpleNamespace(fetch_order=AsyncMock(return_value=response))
+    with pytest.raises(ValueError, match=r"different.*ID|another market"):
+        await adapter.fetch_order_snapshot(request, instrument, "saved")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "venue,tif,is_supported",

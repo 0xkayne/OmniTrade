@@ -35,6 +35,7 @@ class OrderCapabilities:
     has_client_order_id: bool = False
     time_in_force: tuple[str, ...] = ()
     has_position_validation: bool = False
+    spot_sell_fee_in_base: bool = True
 
 
 @dataclass(frozen=True)
@@ -93,10 +94,13 @@ class OrderSnapshot:
 
 
 def _order_fees(raw: dict) -> list[OrderFee]:
-    return [
-        {"currency": fee.get("currency"), "cost": float(fee["cost"]) if fee.get("cost") is not None else None}
-        for fee in (raw.get("fees") or ([raw["fee"]] if raw.get("fee") else []))
-    ]
+    result = []
+    for fee in raw.get("fees") or ([raw["fee"]] if raw.get("fee") else []):
+        cost = float(fee["cost"]) if fee.get("cost") is not None else None
+        if cost is not None and not isfinite(cost):
+            raise ValueError("Invalid non-finite order fee")
+        result.append({"currency": fee.get("currency"), "cost": cost})
+    return result
 
 
 def _fee_value(fees: list[OrderFee], base: str, quote: str, price: float | None) -> float | None:
@@ -140,18 +144,16 @@ def parse_order_snapshot(order: dict, base: "str | Instrument", quote: str | Non
             raise ValueError(f"Invalid average price for order {order.get('id')}")
 
     fills: list[OrderFill] = []
-    seen: set[str] = set()
+    seen: dict[str, OrderFill] = {}
     for trade in order.get("trades") or []:
         trade_id = str(trade["id"]) if trade.get("id") is not None else None
-        if trade_id is not None and trade_id in seen:
-            continue
-        if trade_id is not None:
-            seen.add(trade_id)
         price, qty = float(trade["price"]), float(trade["amount"])
         if not isfinite(price) or price <= 0 or not isfinite(qty) or qty <= 0:
             raise ValueError(f"Invalid trade {trade_id} for order {order.get('id')}")
         info = trade.get("info") or {}
         realized = info.get("realizedPnl", info.get("realizedProfit", info.get("rp")))
+        if realized is not None and not isfinite(float(realized)):
+            raise ValueError(f"Invalid realized PnL for trade {trade_id} of order {order.get('id')}")
         fills.append(
             {
                 "id": trade_id,
@@ -170,6 +172,13 @@ def parse_order_snapshot(order: dict, base: "str | Instrument", quote: str | Non
                 ),
             }
         )
+        if trade_id is not None:
+            if trade_id in seen:
+                if seen[trade_id] != fills[-1]:
+                    raise ValueError(f"Conflicting trade {trade_id} for order {order.get('id')}")
+                fills.pop()
+            else:
+                seen[trade_id] = fills[-1]
     native_total = sum((Decimal(str(fill["amount"])) for fill in fills), Decimal(0))
     has_complete_fills = (
         bool(fills) and filled is not None and abs(native_total - Decimal(str(filled))) <= Decimal("1e-12")

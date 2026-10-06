@@ -10,6 +10,17 @@ BTC = Asset("BTC")
 USDT = Asset("USDT")
 
 
+@pytest.mark.parametrize("field", ["mid_price", "bid_size", "ask_size"])
+def test_validate_rejects_nonfinite_top_of_book(field):
+    import time
+
+    quote = make_quote()
+    quote.fetched_at = time.time()
+    setattr(quote, field, float("nan"))
+    with pytest.raises(ValueError, match="top-of-book"):
+        quote.validate(1000)
+
+
 def make_instrument() -> Instrument:
     return Instrument(
         venue="binance",

@@ -215,12 +215,14 @@ class MockExchange(BaseExchange):
         self.balance_fetch_params.append(dict(params) if params else None)
         account_type = (params or {}).get("type")
         balances = self._balances_by_type.get(account_type, self._balances)
-        return {"free": dict(balances)}
+        return {"free": dict(balances), "total": dict(balances), "used": dict.fromkeys(balances, 0.0)}
 
     def order_capabilities(self, instrument):
         from .order import OrderCapabilities
 
-        return OrderCapabilities(True, ("GTC", "IOC", "FOK"), instrument.venue_symbol in self._positions)
+        return OrderCapabilities(
+            True, ("GTC", "IOC", "FOK"), instrument.venue_symbol in self._positions, spot_sell_fee_in_base=False
+        )
 
     async def create_order(
         self,
@@ -327,6 +329,23 @@ class MockExchange(BaseExchange):
 
     def _apply_position_fill(self, order: dict) -> None:
         symbol = order.get("symbol")
+        instrument = next((inst for inst in self._markets if inst.venue_symbol == symbol), None)
+        if instrument is not None and instrument.market_type == "spot" and order.get("filled") and order.get("average"):
+            previous = self._applied_fills.get(str(order["id"]), 0.0)
+            delta = float(order["filled"]) - previous
+            if delta > 0:
+                balances = self._balances_by_type.get("spot", self._balances)
+                base, quote = instrument.base.symbol, instrument.quote.symbol
+                sign = 1 if order["side"] == "buy" else -1
+                balances[base] = balances.get(base, 0) + sign * delta
+                balances[quote] = balances.get(quote, 0) - sign * delta * float(order["average"])
+                for fee in order.get("fees") or ([order["fee"]] if order.get("fee") else []):
+                    currency = fee.get("currency")
+                    if currency and fee.get("cost") is not None and previous == 0:
+                        balances[currency] = balances.get(currency, 0) - float(fee["cost"])
+                self._applied_fills[str(order["id"])] = float(order["filled"])
+                self.invalidate_balance_cache()
+            return
         if symbol not in self._positions or not order.get("filled") or not order.get("average"):
             return
         previous = self._applied_fills.get(str(order["id"]), 0.0)

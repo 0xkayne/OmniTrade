@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from src.strategy.candles import CandleService
-from src.strategy.watchlist import WatchItem
+import time
+
+from src.market.candles import CandleService
+from src.market.mtf import interval_ms, iso_ms
+from src.market.watchlist import WatchItem
 
 
 class BacktestDataLoader:
     """Read candles for the watchlist from the shared :class:`CandleService` store.
 
-    Reuses the same persisted ``watch_candles`` set the live watcher writes, so a
+    Reuses the same persisted ``market_candles`` set the live watcher writes, so a
     backtest replays the exact data the watcher has accumulated (fetching the same
     way: Hyperliquid -> Binance, incremental gap-fill).
     """
@@ -25,24 +28,30 @@ class BacktestDataLoader:
         self._mtf_intervals = mtf_intervals
 
     async def load(self, watchlist: list[WatchItem]) -> dict[str, dict]:
-        """Return ``{symbol: {"base": rows, "coarse": {iv: rows}, "derived": {iv: rows}}}``.
+        """Return ``{instrument_key: {"base": rows, "coarse": {iv: rows}, "derived": {iv: rows}}}``.
 
         ``coarse`` is each MTF interval read back from the store (deep history); ``derived``
-        is the coarse aggregated from the symbol's own base series (incremental, cached in
-        the ``derived_candles`` table) covering the base window.
+        is freshly aggregated from the symbol's complete base bars, covering the requested
+        window and persisted with an additional source-interval identity.
         """
         data: dict[str, dict] = {}
+        now_ms = int(time.time() * 1000)
+        step_ms = interval_ms(self._service.timeframe)
         for item in watchlist:
             base = await self._service.ensure_filled(item, since_days=self._days)
             if base is None or not base.resolvable:
                 continue
-            venue = base.venue
             coarse: dict[str, list[dict]] = {}
             derived: dict[str, list[dict]] = {}
             for iv in self._mtf_intervals:
-                r = await self._service.ensure_filled(item, since_days=self._days, timeframe=iv)
+                r = await self._service.ensure_instrument(base.instrument, since_days=self._days, timeframe=iv)
                 if r is not None and r.resolvable:
                     coarse[iv] = r.rows
-                derived[iv] = await self._service.ensure_derived(item.symbol, venue, iv)
-            data[item.symbol] = {"base": base.rows, "coarse": coarse, "derived": derived}
+                derived[iv] = await self._service.ensure_derived(base.instrument, iv, since_days=self._days)
+            data["|".join(base.instrument.instrument_key)] = {
+                "base": [row for row in base.rows if iso_ms(row["ts"]) + step_ms <= now_ms],
+                "coarse": coarse,
+                "derived": derived,
+                "instrument_key": base.instrument.instrument_key,
+            }
         return data

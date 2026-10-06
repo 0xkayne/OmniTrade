@@ -248,6 +248,30 @@ async def test_synchronous_filled_submission_also_fetches_accounting(exchange):
     assert [call.args[0] for call in exchange._request.call_args_list] == ["POST", "GET", "GET"]
 
 
+async def test_accepted_order_keeps_identity_when_accounting_lookup_fails(exchange):
+    order = {"orderId": "accepted", "state": "FILLED", "filledSize": "0.01", "avgFillPrice": "50000"}
+    exchange._request = AsyncMock(side_effect=[order, ValueError("incomplete accounting response")])
+    request = OrderRequest("BTC-USD", "buy", 0.01, "limit", 50000, "client-1", "perp", "IOC")
+    snapshot = await exchange.submit_order(request, exchange._market("BTC-USD"))
+    assert snapshot.status == "unknown"
+    assert snapshot.order_id == "accepted" and snapshot.filled_qty_native == 0.01
+    assert [call.args[0] for call in exchange._request.call_args_list] == ["POST", "GET"]
+
+
+async def test_terminal_order_with_missing_fills_remains_unconfirmed(exchange):
+    exchange._request = AsyncMock(
+        side_effect=[
+            {"orderId": "order-1", "state": "FILLED", "filledSize": "0.02", "avgFillPrice": "50000"},
+            {"fills": [fill()]},
+        ]
+    )
+    request = OrderRequest("BTC-USD", "buy", 0.02, "limit", 50000, "client-1", "perp", "IOC")
+    snapshot = await exchange.fetch_order_snapshot(request, exchange._market("BTC-USD"), "order-1")
+    assert snapshot.status == "unknown"
+    assert snapshot.filled_qty_native == 0.02
+    assert len(snapshot.fills) == 1
+
+
 def test_liquidation_placeholder_is_not_known_realized_pnl():
     result = ArcusExchange._normalize_fill(
         fill(positionEffect="CLOSE_LONG", closedPnl="0", liquidation={"method": "LIQUIDATION"})

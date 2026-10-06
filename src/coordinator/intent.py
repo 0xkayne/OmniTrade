@@ -3,6 +3,9 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import Literal
 
+from src.market.asset import Asset
+from src.market.instrument import Instrument, NetworkType
+
 PRODUCTS = ("spot", "perp")
 SIDES = ("buy", "sell")
 TIME_IN_FORCE_VALUES = ("GTC", "IOC", "FOK")
@@ -53,6 +56,40 @@ _EMPTY_LEG_CONFIG = LegConfig()
 
 
 @dataclass
+class IntentLeg:
+    """An explicit instrument and one sizing instruction for the shared kernel."""
+
+    instrument: Instrument
+    side: Literal["buy", "sell"]
+    quantity_native: float | None = None
+    notional_usd: float | None = None
+    position_effect: Literal["open", "close"] = "open"
+    limit_price: float | None = None
+    leverage: int = 1
+    leg_id: str = ""
+
+    def __post_init__(self):
+        if isinstance(self.instrument, dict):
+            data = dict(self.instrument)
+            for key in ("base", "quote", "settlement_asset"):
+                if data.get(key) is not None:
+                    data[key] = Asset(**data[key])
+            data["network"] = NetworkType(data["network"])
+            self.instrument = Instrument(**data)
+        if self.side not in SIDES or self.position_effect not in ("open", "close"):
+            raise ValueError("invalid leg side or position effect")
+        if (self.quantity_native is None) == (self.notional_usd is None):
+            raise ValueError("each leg requires exactly one of quantity_native or notional_usd")
+        for value in (self.quantity_native, self.notional_usd, self.limit_price):
+            if value is not None and (not isfinite(value) or value <= 0):
+                raise ValueError("leg quantities and prices must be positive and finite")
+        if self.leverage < 1 or (self.instrument.market_type == "spot" and self.leverage != 1):
+            raise ValueError("invalid leg leverage")
+        if self.instrument.market_type == "spot" and self.position_effect == "close" and self.side != "sell":
+            raise ValueError("spot close must sell owned inventory")
+
+
+@dataclass
 class Intent:
     intent_id: str  # uuid7 or ulid
     base: str  # "BTC"
@@ -83,8 +120,63 @@ class Intent:
     position_effect: Literal["open", "close"] = "open"
     close_all: bool = False
     quantity_native: float | None = None
+    schema_version: int = 1
+    legs: list[IntentLeg] = field(default_factory=list)
+    owner: str = ""
+    task_id: str = ""
+    run_id: str = ""
+
+    @classmethod
+    def from_legs(
+        cls, legs: list[IntentLeg], *, owner: str, task_id: str, run_id: str = "", intent_id: str = "", **controls
+    ) -> "Intent":
+        """Create a v2 request; its explicit legs are authoritative."""
+        if not legs:
+            raise ValueError("at least one execution leg is required")
+        first = legs[0]
+        split = {leg.instrument.venue: 1 / len(legs) for leg in legs}
+        return cls(
+            intent_id=intent_id,
+            base=first.instrument.base.symbol,
+            quote_preference=list(dict.fromkeys(leg.instrument.quote.symbol for leg in legs)),
+            product=first.instrument.market_type,
+            side=first.side,
+            order_type=controls.pop("order_type", "market"),
+            total_notional_usd=None,
+            split=split,
+            position_effect=first.position_effect,
+            schema_version=2,
+            legs=legs,
+            owner=owner,
+            task_id=task_id,
+            run_id=run_id,
+            **controls,
+        )
 
     def __post_init__(self):
+        if self.schema_version not in (1, 2):
+            raise ValueError("unsupported intent schema version")
+        self.legs = [IntentLeg(**leg) if isinstance(leg, dict) else leg for leg in self.legs]
+        if self.schema_version == 2:
+            if not self.legs or not self.owner.strip() or not self.task_id.strip():
+                raise ValueError("v2 requires legs, stable owner and task_id")
+            if set(self.split) != {leg.instrument.venue for leg in self.legs}:
+                raise ValueError("v2 venue envelope differs from explicit legs")
+            if len({leg.instrument.venue for leg in self.legs}) != len(self.legs):
+                raise ValueError("same-venue multiple legs are not supported")
+            if len({leg.instrument.base.symbol for leg in self.legs}) != 1:
+                raise ValueError("multi-asset requests are not supported")
+            if len({leg.position_effect for leg in self.legs}) != 1:
+                raise ValueError("mixed open and close requests are not supported")
+            for index, leg in enumerate(self.legs):
+                if not leg.leg_id:
+                    leg.leg_id = str(index)
+            if len({leg.leg_id for leg in self.legs}) != len(self.legs):
+                raise ValueError("duplicate leg identity")
+            if self.base != self.legs[0].instrument.base.symbol or self.position_effect != self.legs[0].position_effect:
+                raise ValueError("v2 envelope differs from its explicit legs")
+        elif self.legs:
+            raise ValueError("explicit legs require schema_version=2")
         if not self.intent_id:
             self.intent_id = str(uuid.uuid4())
         if not self.split or any(not isfinite(v) or v <= 0 for v in self.split.values()):
@@ -103,7 +195,7 @@ class Intent:
             len(self.split) != 1 or not isfinite(self.quantity_native) or self.quantity_native <= 0
         ):
             raise ValueError("quantity_native requires one leg and a positive finite quantity")
-        if self.total_notional_usd is None and not self.close_all:
+        if self.total_notional_usd is None and not self.close_all and self.schema_version == 1:
             raise ValueError("total_notional_usd is required except with close_all")
         if self.total_notional_usd is not None and (
             not isfinite(self.total_notional_usd) or self.total_notional_usd <= 0
@@ -150,7 +242,11 @@ class Intent:
                     f"time_in_force must be one of {', '.join(TIME_IN_FORCE_VALUES)}, got {self.time_in_force}"
                 )
             self.time_in_force = normalized_tif
-        if self.order_type == "limit" and self.limit_price is None:
+        if (
+            self.order_type == "limit"
+            and self.limit_price is None
+            and not (self.schema_version == 2 and all(leg.limit_price is not None for leg in self.legs))
+        ):
             raise ValueError("limit_price is required for limit orders")
         # Validate leverage: Intent-level default (when no leg override exists)
         if self.product == "spot" and self.leverage != 1:
@@ -169,8 +265,12 @@ class Intent:
         for venue in self.split:
             lc = self.get_leg_config(venue)
             if lc.resolve_product(self.product) == "spot":
-                if self.position_effect == "close":
-                    raise ValueError("close intents may only contain perpetual legs")
+                if (
+                    self.position_effect == "close"
+                    and self.schema_version == 1
+                    and (len(self.split) != 1 or lc.resolve_side(self.side) != "sell" or self.close_all)
+                ):
+                    raise ValueError("spot close requires one explicit sell leg; close_all is perpetual only")
                 if lc.contract_type is not None or lc.settlement_asset is not None:
                     raise ValueError(f"spot leg on {venue} cannot select contract settlement")
                 if self.product == "spot" and (self.contract_type is not None or self.settlement_asset is not None):

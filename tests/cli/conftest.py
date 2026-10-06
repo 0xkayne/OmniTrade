@@ -3,6 +3,16 @@
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def isolated_runtime(tmp_path, monkeypatch):
+    from src.cli.runtime import configure_runtime
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OMNITRADE_CONFIG", raising=False)
+    configure_runtime()
+    yield
+
+
 @pytest.fixture
 def sample_order_result_all_filled():
     return {

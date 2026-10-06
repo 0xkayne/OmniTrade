@@ -55,6 +55,23 @@ def executor(fake_exchanges, fake_store):
     return Executor(fake_exchanges, fake_store, poll_interval_ms=50)
 
 
+@pytest.mark.parametrize("finalize,expected", [(True, "REJECTED"), (False, "VALIDATED")])
+async def test_managed_preflight_rejection_waits_for_atomic_publication(
+    executor, fake_store, monkeypatch, finalize, expected
+):
+    plan = make_two_leg_plan()
+    await fake_store.create_intent(plan.intent, status="VALIDATED")
+
+    async def reject_preflight(*args):
+        raise ValueError("fresh account check failed")
+
+    monkeypatch.setattr(executor, "_preflight", reject_preflight)
+    result = await executor.execute(plan, finalize=finalize)
+    assert result.status == "REJECTED"
+    assert (await fake_store.get_intent(plan.intent.intent_id)).status == expected
+    assert await fake_store.get_legs_for_intent(plan.intent.intent_id) == []
+
+
 @pytest.mark.asyncio
 class TestExecutorHappyPath:
     async def test_execute_all_filled(self, executor, fake_store, fake_binance, fake_hyperliquid):

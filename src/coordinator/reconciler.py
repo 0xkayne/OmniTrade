@@ -132,6 +132,15 @@ class Reconciler:
                     if fee.get("currency") == lex.leg.instrument.base.symbol
                 )
                 target_qty += -base_fee if lex.side == "buy" else base_fee
+            if lex.leg.spot_balance_before is not None:
+                from .inventory import fresh_spot_balance, spot_balance_delta
+
+                if not lex.has_complete_fees:
+                    raise ValueError("spot compensation requires complete fee facts")
+                total, _ = await fresh_spot_balance(self._exchanges[lex.leg.venue], lex.leg.instrument)
+                compensation_rows = await self._store.get_orders_for_leg(lex.leg_id, "compensation")
+                if not compensation_rows and abs(total - lex.leg.spot_balance_before - spot_balance_delta(lex)) > 1e-10:
+                    raise ValueError("spot position_drift before compensation")
             rec.filled_amount = target_qty
             reference = lex.avg_price or lex.leg.reference_price or lex.leg.estimated_fill.avg_price
             rec.residual_exposure_usd = lex.leg.instrument.quote_notional(abs(target_qty), reference)
@@ -161,7 +170,14 @@ class Reconciler:
                         + (1 if lex.side == "buy" else -1) * target_qty,
                     )
                 protection = build_leg_protection(lex.leg, intent, side=rec.reverse_side, reference_price=reference)
-                qty = compute_leg_qty(lex.leg.instrument, target_qty)
+                compensation_target = target_qty
+                if (
+                    lex.leg.instrument.market_type == "spot"
+                    and rec.reverse_side == "sell"
+                    and self._exchanges[lex.leg.venue].order_capabilities(lex.leg.instrument).spot_sell_fee_in_base
+                ):
+                    compensation_target /= 1 + lex.leg.instrument.taker_fee_rate
+                qty = compute_leg_qty(lex.leg.instrument, compensation_target)
                 if (
                     qty <= 0
                     or qty < lex.leg.instrument.min_qty
@@ -225,6 +241,12 @@ class Reconciler:
                     expected_qty_native=lex.leg.position_before_qty_native,
                 )
                 lex.position_after_qty_native = position.qty_native
+            if lex.leg.spot_balance_before is not None:
+                from .inventory import fresh_spot_balance
+
+                total, _ = await fresh_spot_balance(self._exchanges[lex.leg.venue], lex.leg.instrument)
+                if abs(total - lex.leg.spot_balance_before) > 1e-10:
+                    raise ValueError("spot compensation did not restore the persisted balance baseline")
             if snapshot.avg_price is not None and (
                 (rec.reverse_side == "buy" and snapshot.avg_price > saved_request.price + 1e-8)
                 or (rec.reverse_side == "sell" and snapshot.avg_price < saved_request.price - 1e-8)
@@ -248,9 +270,18 @@ class Reconciler:
         intent = result.intent
         deadline = time.monotonic() + intent.reconcile_timeout_seconds
         results = await asyncio.gather(*(self._settle_close_leg(lex, intent, deadline) for lex in result.legs))
-        complete = bool(result.legs) and all(lex.status == "FILLED" and lex.error is None for lex in result.legs)
+        complete = bool(result.legs) and all(
+            lex.status in ("FILLED", "RESIDUAL_DUST") and lex.error is None for lex in result.legs
+        )
         residual = None if any(value is None for value in results) else sum(results)
-        return ReconciliationResult("ALL_FILLED" if complete else "ROLLED_BACK_FAILED", [], residual)
+        status = (
+            "RESIDUAL_DUST"
+            if complete and any(lex.status == "RESIDUAL_DUST" for lex in result.legs)
+            else "ALL_FILLED"
+            if complete
+            else "ROLLED_BACK_FAILED"
+        )
+        return ReconciliationResult(status, [], residual)
 
     async def _settle_close_leg(self, lex: LegExecution, intent: Intent, deadline: float) -> float | None:
         reason = None
@@ -289,18 +320,40 @@ class Reconciler:
             if remaining < -1e-12:
                 raise ValueError("close filled more than the persisted request")
             residual = lex.leg.instrument.quote_notional(max(0, remaining), lex.leg.reference_price)
-            if lex.leg.position_before_qty_native is None:
-                raise ValueError("close lacks a persisted position baseline")
-            position = await validate_leg_position(
-                exchange,
-                lex.leg,
-                expected_qty_native=lex.leg.position_before_qty_native
-                + (1 if lex.side == "buy" else -1) * lex.filled_qty_native,
+            if lex.leg.instrument.market_type == "spot":
+                from .inventory import fresh_spot_balance, is_untradeable_dust, spot_balance_delta
+
+                if lex.leg.spot_balance_before is None or not lex.has_complete_fees:
+                    raise ValueError("spot close lacks balance or fee facts")
+                total, _ = await fresh_spot_balance(exchange, lex.leg.instrument)
+                delta = spot_balance_delta(lex)
+                if abs(total - lex.leg.spot_balance_before - delta) > 1e-10:
+                    raise ValueError("spot position_drift during close")
+                owned_remaining = lex.leg.inventory_before_qty + delta
+                if owned_remaining < -1e-10:
+                    raise ValueError("spot close consumed another owner's inventory")
+                residual = lex.leg.instrument.quote_notional(max(0, owned_remaining), lex.leg.reference_price)
+                dust = is_untradeable_dust(lex.leg.instrument, owned_remaining, lex.leg.reference_price)
+                lex.status = "RESIDUAL_DUST" if dust else "FILLED" if remaining <= 1e-12 else "PARTIAL_FILLED"
+            else:
+                if lex.leg.position_before_qty_native is None:
+                    raise ValueError("close lacks a persisted position baseline")
+                position = await validate_leg_position(
+                    exchange,
+                    lex.leg,
+                    expected_qty_native=lex.leg.position_before_qty_native
+                    + (1 if lex.side == "buy" else -1) * lex.filled_qty_native,
+                )
+                lex.position_after_qty_native = position.qty_native
+                lex.status = (
+                    "FILLED" if remaining <= 1e-12 else "PARTIAL_FILLED" if lex.filled_qty_native else "CANCELLED"
+                )
+            lex.error = (
+                None
+                if lex.status in ("FILLED", "RESIDUAL_DUST")
+                else "close_incomplete: requested reduction was not fully filled"
             )
-            lex.position_after_qty_native = position.qty_native
-            lex.status = "FILLED" if remaining <= 1e-12 else "PARTIAL_FILLED" if lex.filled_qty_native else "CANCELLED"
-            lex.error = None if lex.status == "FILLED" else "close_incomplete: requested reduction was not fully filled"
-            reason = None if lex.status == "FILLED" else "close_incomplete"
+            reason = None if lex.error is None else "close_incomplete"
         except Exception as exc:
             reason = "position_drift" if "position_drift" in str(exc) else reason or "close_unknown"
             if lex.status == "FILLED":

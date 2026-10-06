@@ -1,5 +1,7 @@
 """Tests for CCXTExchange helper logic (no network)."""
 
+import pytest
+
 from src.exchange.ccxt import CCXTExchange, _is_placeholder_value
 
 
@@ -79,6 +81,87 @@ def test_build_ccxt_config_default_excludes_hip3():
     fm = ex._build_ccxt_config()["options"]["fetchMarkets"]
     assert fm["types"] == ["spot", "swap"]
     assert "hip3" not in fm
+
+
+def test_ccxt_options_do_not_share_mutable_network_state_or_enable_order_retries():
+    options = {"maxRetriesOnFailure": 4, "fetchMarkets": {"hip3": {"dexes": ["hyna"]}}}
+    adapter = CCXTExchange("hyperliquid", _hyperliquid_config(options), {})
+    result = adapter._build_ccxt_config()
+    result["options"]["fetchMarkets"]["hip3"]["dexes"].clear()
+    assert options["fetchMarkets"]["hip3"]["dexes"] == ["hyna"]
+    assert result["options"]["maxRetriesOnFailure"] == 0
+
+
+def test_ccxt_network_change_requires_new_credentials_and_client():
+    from src.market.instrument import NetworkType
+
+    adapter = CCXTExchange("hyperliquid", _hyperliquid_config(), {})
+    with pytest.raises(ValueError, match="new adapter"):
+        adapter.switch_network(NetworkType.MAINNET)
+    assert adapter.network_type is NetworkType.TESTNET
+
+
+@pytest.mark.parametrize("operation", ["create_order", "cancel_order"])
+async def test_ambiguous_write_invalidates_cached_balance(operation):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    adapter = CCXTExchange("hyperliquid", _hyperliquid_config(), {})
+    adapter.ccxt_exchange = SimpleNamespace(**{operation: AsyncMock(side_effect=TimeoutError("ambiguous send"))})
+    adapter._balance_cache[()] = (0, {"free": {"USDC": 100}})
+    with pytest.raises(TimeoutError):
+        if operation == "create_order":
+            await adapter.create_order("BTC/USDC:USDC", "limit", "buy", 1, 100)
+        else:
+            await adapter.cancel_order("order", "BTC/USDC:USDC")
+    assert adapter._balance_cache == {}
+
+
+async def test_ccxt_close_releases_all_transports_once(caplog):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    adapter = CCXTExchange("hyperliquid", _hyperliquid_config(), {})
+    resources = [SimpleNamespace(close=AsyncMock(side_effect=RuntimeError("synthetic-secret"))) for _ in range(4)]
+    adapter.ccxt_exchange, adapter._ws_client, adapter._session, adapter._websocket = resources
+    await adapter.close()
+    await adapter.close()
+    for resource in resources:
+        resource.close.assert_awaited_once()
+    assert "synthetic-secret" not in caplog.text
+
+
+async def test_free_margin_uses_account_scoped_balance_shape_and_cache():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    adapter = CCXTExchange("hyperliquid", _hyperliquid_config(), {})
+    adapter.ccxt_exchange = SimpleNamespace(fetch_balance=AsyncMock(return_value={"free": {"USDC": 42}, "info": {}}))
+    params = {"type": "swap"}
+    await adapter.fetch_balance(params)
+    assert await adapter.fetch_free_margin(params) == {"free": {"USDC": 42}, "info": {}}
+    adapter.ccxt_exchange.fetch_balance.assert_awaited_once_with(params)
+    adapter.invalidate_balance_cache()
+    adapter.ccxt_exchange.fetch_balance.side_effect = RuntimeError("account unavailable")
+    with pytest.raises(RuntimeError, match="account unavailable"):
+        await adapter.fetch_free_margin(params)
+
+
+@pytest.mark.parametrize("venue", ["hyperliquid", "unsupported"])
+async def test_subscribe_orderbook_never_silently_succeeds(venue):
+    from unittest.mock import AsyncMock
+
+    from ccxt.base.errors import NotSupported
+
+    adapter = CCXTExchange(venue, _hyperliquid_config(), {})
+    adapter.watch_order_book = AsyncMock(return_value={"bids": [[100, 1]], "asks": [[101, 1]]})
+    if venue == "hyperliquid":
+        assert (await adapter.subscribe_orderbook("BTC/USDC:USDC"))["bids"] == [[100, 1]]
+        adapter.watch_order_book.assert_awaited_once()
+    else:
+        with pytest.raises(NotSupported):
+            await adapter.subscribe_orderbook("BTC/USDC:USDC")
+        adapter.watch_order_book.assert_not_awaited()
 
 
 # ---- _filter_hip3_dexes guard ----

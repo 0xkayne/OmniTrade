@@ -148,3 +148,63 @@ async def test_newly_enabled_family_is_fetched_instead_of_using_incomplete_cache
         exchange.list_markets.assert_awaited_once()
     finally:
         await store.close()
+
+
+async def test_refresh_preserves_other_networks_and_venues(inverse, tmp_path):
+    store = PersistenceStore(Path(":memory:"), tmp_path / "audit")
+    await store.initialize()
+    other_network = replace(inverse, network=NetworkType.MAINNET)
+    other_venue = replace(inverse, venue="other")
+    exchange = SimpleNamespace(network_type=NetworkType.TESTNET, list_markets=AsyncMock(return_value=[inverse]))
+    registry = InstrumentRegistry()
+    try:
+        await store.save_instrument_rows([instrument_to_row(inst) for inst in (inverse, other_network, other_venue)])
+        await registry.load_all({"binance": exchange}, store=store)
+        await registry.refresh({"binance": exchange})
+        assert len(await store.load_instruments_by_query(venue="binance", network="mainnet")) == 1
+        assert len(await store.load_instruments_by_query(venue="other", network="testnet")) == 1
+        exchange.list_markets.assert_awaited_once()
+    finally:
+        await store.close()
+
+
+async def test_loading_near_expiry_cache_does_not_extend_snapshot_ttl(inverse, tmp_path, monkeypatch):
+    import time
+    from datetime import datetime, timezone
+
+    store = PersistenceStore(Path(":memory:"), tmp_path / "audit")
+    await store.initialize()
+    try:
+        row = instrument_to_row(inverse)
+        row.cached_at = datetime.fromtimestamp(time.time() - 23 * 3600, tz=timezone.utc).isoformat()
+        await store.save_instrument_rows([row])
+        await store._db.execute("UPDATE instruments SET cached_at=?", (row.cached_at,))
+        await store._db.commit()
+        exchange = SimpleNamespace(network_type=NetworkType.TESTNET, list_markets=AsyncMock(return_value=[]))
+        registry = InstrumentRegistry(ttl_hours=24)
+        await registry.load_all({"binance": exchange}, store=store)
+        assert not await registry.check_stale()
+        later = time.time() + 2 * 3600
+        monkeypatch.setattr("src.market.registry.time.time", lambda: later)
+        assert await registry.check_stale()
+        exchange.list_markets.assert_not_awaited()
+    finally:
+        await store.close()
+
+
+@pytest.mark.parametrize(
+    "field", ["min_qty", "qty_step", "price_step", "min_notional", "taker_fee_rate", "maker_fee_rate"]
+)
+def test_nonfinite_instrument_constraints_are_rejected(inverse, field):
+    with pytest.raises(ValueError, match=field):
+        replace(inverse, **{field: float("nan")})
+
+
+@pytest.mark.parametrize("field", ["min_qty", "qty_step", "price_step", "min_notional", "taker_fee_rate"])
+def test_negative_instrument_minima_and_steps_are_rejected(inverse, field):
+    with pytest.raises(ValueError, match=field):
+        replace(inverse, **{field: -1})
+
+
+def test_finite_maker_rebates_remain_supported(inverse):
+    assert replace(inverse, maker_fee_rate=-0.0001).maker_fee_rate == -0.0001

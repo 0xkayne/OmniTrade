@@ -194,11 +194,11 @@ async def test_reconnect_preserves_waiter_and_discards_stale_book_until_snapshot
     exchange._orderbook_needs_snapshot.clear()
     waiting = asyncio.create_task(exchange.watch_order_book("BTC-USD"))
     await asyncio.sleep(0)
-    original_queue = exchange._ws_queues["l2OrderbookUpdates"]
+    original_queue = exchange._ws_queues["l2OrderbookUpdates:BTC-USD"]
     monkeypatch.setattr("websockets.connect", AsyncMock(return_value=new_socket))
     try:
         await exchange._reconnect_ws()
-        assert exchange._ws_queues["l2OrderbookUpdates"] is original_queue
+        assert exchange._ws_queues["l2OrderbookUpdates:BTC-USD"] is original_queue
         assert exchange._orderbook_books == {}
         # A delta arriving before the replacement snapshot must not stand in for a full book.
         for event_type, sequence, bids, asks in [
@@ -378,3 +378,41 @@ def test_arcus_order_wire_fields_are_normalized():
         "filled": 0.4,
         "average": 101.25,
     }
+
+
+async def test_concurrent_market_streams_do_not_relabel_each_others_books():
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    from src.market.asset import Asset
+
+    exchange = _exchange()
+    exchange._markets_by_symbol["ETH-USD"] = replace(
+        exchange._market("BTC-USD"), base=Asset("ETH"), venue_symbol="ETH-USD"
+    )
+    incoming = asyncio.Queue()
+    exchange._websocket.recv = incoming.get
+    exchange._websocket.close = AsyncMock()
+    exchange._ws_reader_task = asyncio.create_task(exchange._read_ws())
+    btc = asyncio.create_task(exchange.watch_order_book("BTC-USD"))
+    eth = asyncio.create_task(exchange.watch_order_book("ETH-USD"))
+    try:
+        for market, price in [("ETH-USD", 100), ("BTC-USD", 1000)]:
+            await incoming.put(
+                json.dumps(
+                    {
+                        "channel": "l2OrderbookUpdates",
+                        "type": "subscribed",
+                        "id": market,
+                        "contents": {"lastSequenceId": 1, "bids": [[price, 1]], "asks": [[price + 1, 1]]},
+                    }
+                )
+            )
+        results = await asyncio.wait_for(asyncio.gather(btc, eth), 1)
+        assert results[0]["symbol"] == "BTC-USD" and results[0]["bids"][0][0] == 1000
+        assert results[1]["symbol"] == "ETH-USD" and results[1]["bids"][0][0] == 100
+    finally:
+        for task in (btc, eth):
+            task.cancel()
+        await asyncio.gather(btc, eth, return_exceptions=True)
+        await exchange.close()

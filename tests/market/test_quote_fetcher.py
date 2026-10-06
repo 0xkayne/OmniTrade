@@ -54,6 +54,10 @@ class TestQuoteFetcherFetch:
         assert quote.ask_size == 1.0
         assert quote.mid_price == pytest.approx(50005.0)
 
+    async def test_quote_rejects_an_instrument_from_another_network(self, fetcher):
+        with pytest.raises(ValueError, match="network mismatch"):
+            await fetcher.fetch(make_instrument(network="mainnet"))
+
     async def test_fetch_copies_fee_rates_from_instrument(self, fetcher):
         instr = make_instrument(taker_fee_rate=0.002, maker_fee_rate=0.001)
         quote = await fetcher.fetch(instr)

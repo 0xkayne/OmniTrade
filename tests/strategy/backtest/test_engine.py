@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 
 import pytest
 
+from src.market.mtf import iso
 from src.strategy.backtest.engine import BacktestEngine
-from src.strategy.mtf import iso
 from src.strategy.registry import get_strategy
 
 DAY = 86_400_000

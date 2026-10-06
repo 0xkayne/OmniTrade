@@ -176,3 +176,24 @@ async def test_expired_quote_during_persistence_is_not_sent(order_context, fake_
     snapshot = await manager.execute(request, leg_id, intent.intent_id, "original", time.monotonic() + 1)
     assert snapshot.status == "rejected"
     assert not fake_binance.create_order_calls
+
+
+async def test_unrelated_order_snapshot_cannot_replace_saved_execution(order_context, fake_store, monkeypatch):
+    manager, request, leg_id, intent = order_context
+    await fake_store.create_order_row(
+        request.client_order_id, leg_id, intent.intent_id, "original", json.dumps(asdict(request))
+    )
+    previous = OrderSnapshot("tracked", "open", 0.004, 50000)
+    await fake_store.update_order_row(request.client_order_id, "open", json.dumps(asdict(previous)))
+
+    async def wrong_order(*args):
+        return OrderSnapshot("another-order", "closed", 0.01, 50000)
+
+    monkeypatch.setattr(manager.exchange, "fetch_order_snapshot", wrong_order)
+    result = await manager.confirm(await fake_store.get_order_row(request.client_order_id), time.monotonic() + 0.02)
+    assert result.status == "unknown"
+    row = await fake_store.get_order_row(request.client_order_id)
+    assert row.status == "UNKNOWN"
+    saved = manager.snapshot_from_json(row.snapshot_json)
+    assert saved.order_id == "tracked"
+    assert saved.filled_qty_base == 0.004

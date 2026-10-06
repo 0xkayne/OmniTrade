@@ -58,19 +58,25 @@ class BinanceExchange(BaseExchange):
                 )
                 await asyncio.wait_for(client.load_markets(), timeout=10.0)
                 self.clients[family] = client
-            except asyncio.CancelledError:
+            except BaseException as exc:
                 if client is not None:
-                    await client.close()
-                raise
-            except Exception as exc:
-                if client is not None:
-                    await client.close()
+                    outcomes = await asyncio.gather(client.close(), return_exceptions=True)
+                    if isinstance(outcomes[0], BaseException):
+                        self.logger.warning(
+                            "binance:%s: failed client cleanup (%s)", family, type(outcomes[0]).__name__
+                        )
+                if not isinstance(exc, Exception):
+                    raise
                 self.family_errors[family] = f"{type(exc).__name__}: product initialization failed"
                 self.logger.warning("binance:%s: initialization failed (%s)", family, type(exc).__name__)
 
+        tasks = [asyncio.create_task(initialize(family)) for family in self.market_families]
         try:
-            await asyncio.gather(*(initialize(family) for family in self.market_families))
+            await asyncio.gather(*tasks)
         except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             await self.close()
             raise
         if not self.clients:
@@ -211,7 +217,7 @@ class BinanceExchange(BaseExchange):
         if raw.get("orderTypes") and "LIMIT" not in raw["orderTypes"]:
             return OrderCapabilities()
         allowed = tuple(tif for tif in ("GTC", "IOC", "FOK") if not raw.get("timeInForce") or tif in raw["timeInForce"])
-        return OrderCapabilities(True, allowed, instrument.market_type == "perp")
+        return OrderCapabilities(True, allowed, instrument.market_type == "perp", spot_sell_fee_in_base=False)
 
     async def _fetch_balance_impl(self, params=None) -> dict:
         family = self._family(None, params)
@@ -385,6 +391,7 @@ class BinanceExchange(BaseExchange):
             if order_id is not None
             else await self.fetch_order_by_client_id(request.client_order_id, request.symbol, params)
         )
+        self._validate_order_response(order, request, order_id)
         snapshot = parse_order_snapshot(order, instrument)
         if snapshot.filled_qty_native:
             family = self._family(request.symbol)

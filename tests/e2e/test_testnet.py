@@ -211,7 +211,7 @@ class TestSmallOrders:
 
 
 class TestEdgeCases:
-    async def test_onefill_venues_instruments_loaded(self):
+    async def test_bootstrap_loads_venue_instruments(self):
         """Verify that instruments are actually loaded from testnet exchanges."""
         orch, exchanges = await _build_test_orchestrator()
         try:

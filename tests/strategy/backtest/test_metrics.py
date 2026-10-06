@@ -5,6 +5,13 @@ import pytest
 from src.strategy.backtest.metrics import compute_metrics
 from src.strategy.backtest.portfolio import Portfolio
 
+
+def test_drawdown_starts_at_initial_capital_including_first_entry_fee():
+    portfolio = Portfolio(capital=1000, per_trade_usd=100, fee_rate=0.01)
+    portfolio.execute({"ts": "2026-10-01T00:00:00+00:00", "symbol": "BTC", "direction": "buy", "price": 100})
+    assert compute_metrics(portfolio)["max_drawdown_pct"] == pytest.approx(0.1)
+
+
 T1 = "2026-08-27T00:00:00+00:00"
 T2 = "2026-08-27T01:00:00+00:00"
 

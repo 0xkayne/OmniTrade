@@ -110,6 +110,14 @@ async def inverse(tmp_path):
         await harness.orchestrator.close()
 
 
+async def test_managed_inverse_inventory_cost_uses_contract_face_value(inverse):
+    intent = make_intent(owner="strategy.onefill", task_id="onefill")
+    result = await inverse.orchestrator.submit(intent)
+    assert result["status"] == "ALL_FILLED", result
+    owned = await inverse.orchestrator.get_position("strategy.onefill", "onefill", inverse.instrument)
+    assert Decimal(owned["cost_usd"]) == Decimal("1000")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("price", [20000, 50000])
 async def test_inverse_plan_notional_sizes_contracts_independent_of_price(inverse, price):

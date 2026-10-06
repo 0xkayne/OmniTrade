@@ -89,7 +89,9 @@ class InstrumentRegistry:
         """Add a single instrument directly (convenience for testing)."""
         self._instruments[instrument.instrument_key] = instrument
 
-    async def load_all(self, exchanges: dict, store: PersistenceStore | None = None) -> None:
+    async def load_all(
+        self, exchanges: dict, store: PersistenceStore | None = None, *, force_refresh: bool = False
+    ) -> None:
         """
         Load instruments from cache (if available and fresh), otherwise
         fetch from every exchange concurrently and persist to cache.
@@ -97,12 +99,13 @@ class InstrumentRegistry:
         """
         self._store = store
         self._instruments.clear()
+        snapshot_times = []
 
         async def _load_one(name: str) -> None:
             exchange = exchanges[name]
             network = getattr(exchange, "network_type", None)
             network_name = network.value if isinstance(network, NetworkType) else None
-            if store is not None:
+            if store is not None and not force_refresh:
                 try:
                     rows = await store.load_instruments_by_query(venue=name, network=network_name)
                     current = datetime.now(timezone.utc)
@@ -116,6 +119,9 @@ class InstrumentRegistry:
                         if cached and (families is None or families <= {self._family(inst) for inst in cached}):
                             for inst in cached:
                                 self.add(inst)
+                            snapshot_times.append(
+                                min(datetime.fromisoformat(row.cached_at).timestamp() for row in rows)
+                            )
                             return
                 except Exception:
                     logger.exception("Failed to load %s instruments from cache, will re-fetch", name)
@@ -124,15 +130,17 @@ class InstrumentRegistry:
                 markets = [inst for inst in markets if self._belongs_to_exchange(inst, name, exchange)]
                 for inst in markets:
                     self.add(inst)
+                snapshot_times.append(time.time())
                 logger.info("Loaded %d instruments from %s", len(markets), name)
                 if store is not None:
                     await store.clear_instruments(venue=name, network=network_name)
                     await store.save_instrument_rows([instrument_to_row(inst) for inst in markets])
             except Exception:
                 logger.exception("Failed to load instruments from %s", name)
+                snapshot_times.append(0.0)
 
         await asyncio.gather(*(_load_one(name) for name in exchanges))
-        self._loaded_at = time.time()
+        self._loaded_at = min(snapshot_times) if snapshot_times else None
 
     @staticmethod
     def _family(instrument: Instrument) -> str:
@@ -158,10 +166,7 @@ class InstrumentRegistry:
 
     async def refresh(self, exchanges: dict) -> None:
         """Force re-fetch all instruments from exchanges and overwrite cache."""
-        if self._store is not None:
-            await self._store.clear_instruments()
-        self._instruments.clear()
-        await self.load_all(exchanges, store=self._store)
+        await self.load_all(exchanges, store=self._store, force_refresh=True)
 
     async def reload(self, venue: str, exchanges: dict) -> None:
         """Reload a single venue's instruments. Remove old entries, load new ones, merge back."""
@@ -262,13 +267,7 @@ class InstrumentRegistry:
         return elapsed_seconds > (self._ttl_hours * 3600)
 
     async def check_stale(self) -> bool:
-        """Async variant that checks the actual cache timestamp when a store is available."""
-        if self._store is not None:
-            cached_age = await self._store.instrument_cache_age()
-            if cached_age is not None:
-                age_dt = datetime.fromisoformat(cached_age)
-                age_seconds = (datetime.now(timezone.utc) - age_dt).total_seconds()
-                return age_seconds > self._ttl_hours * 3600
+        """Check the loaded snapshot's age, excluding other processes' cache identities."""
         return self.is_stale()
 
     @property

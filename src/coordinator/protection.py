@@ -41,8 +41,9 @@ def build_leg_protection(
     slippage = intent.compensation_slippage_pct if is_compensation else intent.max_slippage_pct
     slippage = 0.5 if slippage is None else slippage
     price = reference * (1 + slippage / 100 if side == "buy" else 1 - slippage / 100)
-    if not is_compensation and intent.limit_price is not None:
-        price = min(price, intent.limit_price) if side == "buy" else max(price, intent.limit_price)
+    limit_price = leg.limit_price if leg.limit_price is not None else intent.limit_price
+    if not is_compensation and limit_price is not None:
+        price = min(price, limit_price) if side == "buy" else max(price, limit_price)
     step = leg.instrument.price_step
     if step > 0:
         rounding = ROUND_FLOOR if side == "buy" else ROUND_CEILING

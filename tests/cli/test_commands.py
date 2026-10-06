@@ -416,7 +416,7 @@ class TestCancelCommand:
                     created_at="2024-01-01T00:00:00+00:00",
                 )
             )
-            store.update_intent_status = AsyncMock()
+            store.finish_execution = AsyncMock()
             store.get_legs_for_intent = AsyncMock(return_value=[])
             store.close = AsyncMock()
             return store
@@ -440,6 +440,7 @@ class TestCancelCommand:
                     created_at="2024-01-01T00:00:00+00:00",
                 )
             )
+            store.get_execution_result = AsyncMock(return_value=None)
             store.close = AsyncMock()
             return store
 
@@ -461,7 +462,7 @@ class TestCancelCommand:
         with patch("src.cli.bootstrap.build_store", _build):
             result = runner.invoke(app, ["cancel", "intent-nonexistent"])
 
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         assert "not found" in result.stdout
 
 
@@ -598,7 +599,8 @@ class TestVenuesCommand:
         }
         config_path.write_text(yaml.dump(config_data))
 
-        with patch("src.cli.main.Path", lambda p: tmp_path / "exchanges.yaml"):
+        with patch("src.cli.runtime.get_runtime_config") as runtime:
+            runtime.return_value.exchanges = tmp_path / "exchanges.yaml"
             result = runner.invoke(app, ["venues"])
 
         assert result.exit_code == 0
@@ -608,7 +610,8 @@ class TestVenuesCommand:
     def test_venues_config_missing(self, tmp_path):
         from unittest.mock import patch
 
-        with patch("src.cli.main.Path", lambda p: tmp_path / "nonexistent.yaml"):
+        with patch("src.cli.runtime.get_runtime_config") as runtime:
+            runtime.return_value.exchanges = tmp_path / "nonexistent.yaml"
             result = runner.invoke(app, ["venues"])
 
         assert result.exit_code == 1

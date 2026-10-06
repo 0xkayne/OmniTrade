@@ -30,6 +30,34 @@ def test_factory_builds_native_arcus_adapter():
     assert exchange.network_type is NetworkType.TESTNET
 
 
+def test_arcus_network_change_cannot_reuse_signing_credentials():
+    exchange = ArcusExchange("arcus", _config(), {})
+    with pytest.raises(ValueError, match="new adapter"):
+        exchange.switch_network(NetworkType.MAINNET)
+    assert exchange.network_type is NetworkType.TESTNET
+
+
+@pytest.mark.parametrize(
+    "status,body", [(400, {"error": "synthetic-signed-payload"}), (500, ["synthetic-signed-payload"])]
+)
+async def test_arcus_error_body_cannot_expose_signed_payload(status, body):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from src.exchange.arcus import ArcusError
+
+    exchange = ArcusExchange("arcus", _config(), {})
+    response = MagicMock(status=status, json=AsyncMock(return_value=body))
+    context = MagicMock()
+    context.__aenter__ = AsyncMock(return_value=response)
+    context.__aexit__ = AsyncMock(return_value=False)
+    exchange._ensure_session = AsyncMock(return_value=MagicMock(request=MagicMock(return_value=context)))
+    with pytest.raises(ArcusError) as caught:
+        await exchange._request("POST", "/v1/placeOrder")
+    assert caught.value.code == str(status)
+    assert "/v1/placeOrder" in str(caught.value)
+    assert "synthetic-signed-payload" not in str(caught.value)
+
+
 @pytest.mark.parametrize(
     ("secrets", "expected"),
     [

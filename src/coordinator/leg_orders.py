@@ -138,6 +138,8 @@ class LegOrderManager:
         previous = await self.store.get_order_row(row.client_order_id)
         if previous.snapshot_json:
             old = self.snapshot_from_json(previous.snapshot_json)
+            if old.order_id and snapshot.order_id != old.order_id:
+                raise ValueError(f"{row.intent_id}/{row.leg_id}: observed order identity differs from saved order")
             old_qty = get_leg_fill_qty(old, self.instrument)
             observed_qty = get_leg_fill_qty(snapshot, self.instrument)
             if (

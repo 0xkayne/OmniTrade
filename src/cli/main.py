@@ -1,29 +1,34 @@
-"""Omnitrade onefill CLI — multi-venue coordinated order execution."""
+"""Omnitrade oneFill CLI subgroup — multi-venue coordinated order execution."""
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
-import os
 import sys
 import uuid
 from dataclasses import replace
-from datetime import datetime, timezone
-from pathlib import Path
+from math import isfinite
 from typing import Any, NamedTuple
 
 import typer
 import yaml
-from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from src.cli.common import (
+    EXIT_ALL_FILLED,
+    EXIT_GENERAL_ERROR,
+    EXIT_NEEDS_MANUAL,
+    EXIT_REJECTED,
+    EXIT_ROLLED_BACK,
+    _global_options,
+    console,
+)
 from src.cli.config import load_exchange_configuration
 from src.coordinator.intent import _EMPTY_LEG_CONFIG, Intent, LegConfig
-from src.coordinator.state_machine import BLOCKING_STATE, TERMINAL_STATES
+from src.coordinator.state_machine import BLOCKING_STATE
 from src.market.instrument import NetworkType
 
 app = typer.Typer(
@@ -33,28 +38,8 @@ app = typer.Typer(
 )
 
 
-@app.callback()
-def _global_options(
-    log_json: bool = typer.Option(False, "--log-json", help="Emit structured JSON log lines to stderr"),
-) -> None:
-    """Global options applied before every command."""
-    from src.observability.logging import setup_logging
-
-    # Always configure logging so the default human-readable output carries a
-    # timestamp; previously only --log-json wired a formatter, leaving plain
-    # terminal logs timestamp-free.
-    setup_logging(level=logging.DEBUG, json_mode=log_json, logger_names=["src"])
-
-
-console = Console()
+app.callback()(_global_options)
 logger = logging.getLogger(__name__)
-
-# Exit codes. See docs/user-guide/cli/index.md ("Exit codes")
-EXIT_ALL_FILLED = 0
-EXIT_GENERAL_ERROR = 1
-EXIT_REJECTED = 2
-EXIT_ROLLED_BACK = 3
-EXIT_NEEDS_MANUAL = 4
 
 _STATUS_TO_EXIT: dict[str, int] = {
     "ALL_FILLED": EXIT_ALL_FILLED,
@@ -62,6 +47,7 @@ _STATUS_TO_EXIT: dict[str, int] = {
     "ROLLED_BACK": EXIT_ROLLED_BACK,
     "ROLLED_BACK_FAILED": EXIT_NEEDS_MANUAL,
     "DRY_RUN": EXIT_ALL_FILLED,
+    "RESIDUAL_DUST": EXIT_ALL_FILLED,
     "NEEDS_MANUAL": EXIT_NEEDS_MANUAL,
 }
 
@@ -96,9 +82,13 @@ def parse_split(raw: str) -> SplitResult:
         venue, rest = part.split("=", 1)
         venue = venue.strip()
         rest = rest.strip()
+        if not venue or venue in ratios:
+            raise typer.BadParameter(f"Venue must be nonempty and unique: {venue!r}")
 
         # Split on ':' to separate ratio from optional override fields
         fields = rest.split(":")
+        if len(fields) > 4:
+            raise typer.BadParameter(f"Too many split fields for {venue}")
         ratio_str = fields[0].strip()
         try:
             ratio = float(ratio_str)
@@ -111,7 +101,7 @@ def parse_split(raw: str) -> SplitResult:
                     "(e.g. binance=0.5:buy:spot)."
                 ) from err
             raise typer.BadParameter(f"Invalid ratio value: '{ratio_str}'") from err
-        if ratio <= 0:
+        if not isfinite(ratio) or ratio <= 0:
             raise typer.BadParameter(f"Ratio must be positive, got {ratio}")
         ratios[venue] = ratio
 
@@ -165,9 +155,14 @@ def _precheck_instruments(
     orchestrator is bootstrapped. Best-effort — cache failures are logged
     and the order proceeds normally.
     """
-    from pathlib import Path
 
-    db_path = Path("data/onefill.db")
+    from src.cli.runtime import get_database_path
+
+    try:
+        db_path = get_database_path()
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(EXIT_GENERAL_ERROR) from exc
     if not db_path.exists():
         return
 
@@ -233,9 +228,19 @@ def _derive_leg_notional(leg: dict[str, Any]) -> float:
     return notional
 
 
-def _map_leg_for_json(leg: dict[str, Any], default_product: str, default_side: str) -> dict[str, Any]:
+def _map_leg_for_json(
+    leg: dict[str, Any], default_product: str, default_side: str, *, dry_run: bool = False
+) -> dict[str, Any]:
     """Normalise a single leg dict into the standard JSON leg schema."""
-    notional = _derive_leg_notional(leg)
+    filled = 0.0 if dry_run else leg.get("filled_amount")
+    if not dry_run and "filled_qty_native" in leg and leg["filled_qty_native"] is None:
+        filled = None
+    price = leg.get("avg_price")
+    notional = (
+        _derive_leg_notional(leg)
+        if dry_run
+        else (0.0 if filled == 0 else filled * price if filled is not None and price is not None else None)
+    )
 
     market_type = leg.get("market_type", default_product)
     side = leg.get("side", default_side)
@@ -247,14 +252,21 @@ def _map_leg_for_json(leg: dict[str, Any], default_product: str, default_side: s
         "side": side,
         "leverage": leg.get("leverage", 1),
         "notional_usd": notional,
-        "qty_base": leg.get("filled_amount", leg.get("planned_qty_base", 0.0)),
+        "qty_base": leg.get("planned_qty_base") if dry_run else filled,
         "order_id": leg.get("order_id"),
-        "filled_amount": leg.get("filled_amount", 0.0),
+        "filled_amount": filled,
         "avg_price": leg.get("avg_price"),
-        "fee_usd": leg.get("fee", leg.get("estimated_fee_usd", 0.0)),
+        "fee_usd": leg.get("estimated_fee_usd") if dry_run else leg.get("fee"),
         "slippage_pct": leg.get("estimated_slippage_pct"),
     }
     for field in (
+        "leg_id",
+        "status",
+        "error",
+        "client_order_id",
+        "planned_qty_base",
+        "owned_qty_native",
+        "dust_qty_native",
         "contract_type",
         "settlement_asset",
         "contract_size",
@@ -272,9 +284,6 @@ def _map_leg_for_json(leg: dict[str, Any], default_product: str, default_side: s
     ):
         if field in leg:
             entry[field] = leg[field]
-    # Map planned qty if available
-    if "planned_qty_base" in leg and entry["qty_base"] == 0.0:
-        entry["qty_base"] = leg["planned_qty_base"]
     return entry
 
 
@@ -285,7 +294,7 @@ def _to_json_output(result: dict[str, Any], intent: Intent) -> dict[str, Any]:
     # Map legs from wherever they come from
     raw_legs = result.get("plan", {}).get("legs", []) if status == "DRY_RUN" else result.get("legs", [])
 
-    legs = [_map_leg_for_json(leg, intent.product, intent.side) for leg in raw_legs]
+    legs = [_map_leg_for_json(leg, intent.product, intent.side, dry_run=status == "DRY_RUN") for leg in raw_legs]
 
     # Compute aggregate
     total_notional = intent.total_notional_usd
@@ -295,17 +304,19 @@ def _to_json_output(result: dict[str, Any], intent: Intent) -> dict[str, Any]:
         total_fee_usd = result.get("plan", {}).get("aggregate", {}).get("estimated_fee_usd", 0.0)
         weighted_avg_price = result.get("plan", {}).get("aggregate", {}).get("estimated_avg_price", None)
     else:
-        # Weighted average by filled_amount
-        total_filled = sum(leg.get("filled_amount", 0.0) for leg in legs)
-        if total_filled > 0:
-            weighted_avg_price = (
-                sum((leg.get("avg_price") or 0.0) * leg.get("filled_amount", 0.0) for leg in legs) / total_filled
-            )
-        else:
-            weighted_avg_price = None
+        complete = all(
+            leg["filled_amount"] is not None and (leg["filled_amount"] == 0 or leg["avg_price"] is not None)
+            for leg in legs
+        )
+        total_filled = sum(leg["filled_amount"] or 0 for leg in legs)
+        weighted_avg_price = (
+            sum(leg["avg_price"] * leg["filled_amount"] for leg in legs if leg["filled_amount"]) / total_filled
+            if complete and total_filled > 0
+            else None
+        )
 
     duration_ms = None
-    if result.get("execution_time_s"):
+    if result.get("execution_time_s") is not None:
         duration_ms = round(result["execution_time_s"] * 1000)
 
     error = result.get("reason") or result.get("error") or None
@@ -322,6 +333,18 @@ def _to_json_output(result: dict[str, Any], intent: Intent) -> dict[str, Any]:
         },
         "error": error,
     }
+
+    for field in (
+        "schema_version",
+        "owner",
+        "task_id",
+        "run_id",
+        "completed_at",
+        "is_duplicate",
+        "residual_exposure_usd",
+    ):
+        if field in result:
+            output[field] = result[field]
 
     if result.get("validation_failures"):
         output["validation_failures"] = result["validation_failures"]
@@ -419,12 +442,13 @@ def _render_order_result(result: dict[str, Any], intent: Intent) -> None:
 
         for leg in raw_legs:
             instrument_str = leg.get("instrument", leg.get("instrument_venue_symbol", ""))
-            notional = _derive_leg_notional(leg)
-            qty = leg.get("filled_amount") or leg.get("planned_qty_base", 0)
+            mapped = _map_leg_for_json(leg, intent.product, intent.side, dry_run=status == "DRY_RUN")
+            notional = mapped["notional_usd"]
+            qty = mapped["qty_base"]
             native_qty = leg.get("planned_qty_native" if status == "DRY_RUN" else "filled_qty_native")
-            avg_price = leg.get("avg_price") or leg.get("estimated_avg_price", "—")
+            avg_price = leg.get("estimated_avg_price") if status == "DRY_RUN" else leg.get("avg_price")
             slippage = leg.get("estimated_slippage_pct", "—")
-            fee = leg.get("fee", leg.get("estimated_fee_usd", 0))
+            fee = mapped["fee_usd"]
             leg_status = leg.get("status", "—")
             leg_side = leg.get("side", intent.side)
             leg_leverage = leg.get("leverage", 1)
@@ -435,13 +459,13 @@ def _render_order_result(result: dict[str, Any], intent: Intent) -> None:
                 str(instrument_str),
                 leg_side,
                 _format_leverage(leg_market_type, leg_leverage),
-                f"${notional:,.2f}" if isinstance(notional, (int, float)) else str(notional),
-                f"{qty:.6f}" if isinstance(qty, float) else str(qty),
+                f"${notional:,.2f}" if isinstance(notional, (int, float)) else "—",
+                f"{qty:.6f}" if isinstance(qty, (int, float)) else "—",
                 str(native_qty) if native_qty is not None else "—",
                 f"{leg.get('contract_type') or 'spot'} / {leg.get('settlement_asset') or '—'}",
-                f"${avg_price:,.2f}" if isinstance(avg_price, (int, float)) else str(avg_price),
+                f"${avg_price:,.2f}" if isinstance(avg_price, (int, float)) else "—",
                 f"{slippage}%" if isinstance(slippage, (int, float)) else str(slippage),
-                f"${fee:,.2f}" if isinstance(fee, (int, float)) else str(fee),
+                f"${fee:,.2f}" if isinstance(fee, (int, float)) else "—",
                 leg_status,
             )
         console.print(table)
@@ -632,6 +656,7 @@ def _render_list_table(intent_rows: list[Any]) -> None:
 
 @app.command()
 def order(
+    intent_id: str | None = typer.Option(None, "--intent-id", help="Stable request ID for idempotent retries"),
     base: str = typer.Option(..., help="Base asset, e.g. BTC"),
     quote_preference: str = typer.Option("USDT,USDC", help="Comma-separated quote preference"),
     product: str = typer.Option(..., help="spot or perp"),
@@ -714,7 +739,7 @@ def order(
         raise typer.BadParameter(f"Invalid network '{network}'. Use 'testnet' or 'mainnet'.") from None
 
     # 2. Build Intent
-    intent_id = str(uuid.uuid4())
+    intent_id = intent_id or str(uuid.uuid4())
     try:
         intent = Intent(
             intent_id=intent_id,
@@ -807,7 +832,9 @@ def order(
         timing.bootstrap_ms = timing.pop("bootstrap")
 
         try:
-            result = await orch.submit(intent, dry_run=dry_run, timing=timing)
+            from src.strategy.onefill.service import OneFillService
+
+            result = await OneFillService(orch).submit(intent, dry_run=dry_run, timing=timing)
         finally:
             await orch.close()
         return result
@@ -946,9 +973,15 @@ def binance_smoke(
 
         configs, credentials = load_exchange_configuration(target_network=target_network, venues=("binance",))
         configs["binance"]["market_families"] = [family]
+        if allow_orders:
+            from src.cli.runtime import get_database_path
+
+            get_database_path()
         exchanges = await ExchangeFactory.initialize_exchanges(configs, credentials, fail_fast=True)
         exchange = exchanges["binance"]
+        exchange.execution_account_id = str(configs["binance"].get("account_id", "default"))
         orch = None
+        transferred = False
         try:
             family_errors = getattr(exchange, "family_errors", {})
             if family in family_errors:
@@ -993,6 +1026,7 @@ def binance_smoke(
                 result["account_check"] = "passed"
                 result["status"] = "ACCOUNT_OK"
             if allow_orders:
+                transferred = True
                 orch = await build_orchestrator(_exchanges=exchanges, use_websocket=False)
                 result["roundtrip"] = await orch.smoke_roundtrip(instrument, notional_cap)
                 result["status"] = result["roundtrip"].get("status", "UNKNOWN")
@@ -1001,7 +1035,7 @@ def binance_smoke(
         finally:
             if orch is not None:
                 await orch.close()
-            else:
+            elif not transferred:
                 await exchange.close()
 
     try:
@@ -1046,38 +1080,19 @@ def cancel(intent_id: str = typer.Argument(...)):
 
     async def _run():
         from src.cli.bootstrap import build_store
+        from src.coordinator.orchestrator import cancel_pending_intent
 
         store = await build_store()
-        lock = store.execution_lock()
         try:
-            await lock.__aenter__()
-            intent_row = await store.get_intent(intent_id)
-            if intent_row is None:
-                console.print(f"[red]Intent '{intent_id}' not found.[/red]")
-                return
-
-            current_status = intent_row.status
-
-            # Terminal states cannot be cancelled
-            if current_status in TERMINAL_STATES:
+            result = await cancel_pending_intent(store, intent_id)
+            if result.get("is_duplicate"):
                 console.print(
                     f"[yellow]Cannot cancel: intent {intent_id} is already in "
-                    f"terminal state '{current_status}'[/yellow]"
+                    f"terminal state '{result['status']}'[/yellow]"
                 )
-                return
-
-            leg_rows = await store.get_legs_for_intent(intent_id)
-            if current_status in ("PENDING", "VALIDATED") and not leg_rows:
-                await store.update_intent_status(intent_id, "REJECTED")
+            else:
                 console.print(f"[green]Intent {intent_id} cancelled (set to REJECTED).[/green]")
-                return
-
-            raise ValueError(
-                f"Intent {intent_id} may have live orders. Use onefill recover --intent-id {intent_id} "
-                "with the original network after the executor stops."
-            )
         finally:
-            await lock.__aexit__(None, None, None)
             await store.close()
 
     try:
@@ -1116,7 +1131,9 @@ def ack(
             result = await orch.acknowledge(intent_id)
             if result.get("status") != "RESOLVED_MANUAL":
                 raise ValueError(f"Intent {intent_id} cannot be acknowledged: {result}")
-            console.print(f"[green]Intent {intent_id} acknowledged (RESOLVED_MANUAL). System unblocked.[/green]")
+            console.print(
+                f"[green]Intent {intent_id} acknowledged (RESOLVED_MANUAL). Other unresolved intents remain blocking.[/green]"
+            )
             return 0
         finally:
             await orch.close()
@@ -1195,7 +1212,7 @@ def recover(
                 f"Created: {row.created_at}\n"
                 f"Summary: {summary}\n\n"
                 "Suggested action: Review positions manually on each venue, then\n"
-                f"run `onefill ack {row.intent_id}` to unblock the system."
+                f"run `omnitrade-quant onefill ack {row.intent_id}` to unblock the system."
             ),
             title=f"ROLLED_BACK_FAILED — {row.intent_id[:16]}...",
             border_style="red",
@@ -1208,13 +1225,14 @@ def recover(
 @app.command()
 def venues():
     """List configured venues and their connection status."""
-    config_path = Path("config/exchanges.yaml")
+    from src.cli.runtime import get_runtime_config
+
+    config_path = get_runtime_config().exchanges
 
     if not config_path.exists():
         console.print(
             f"[red]Config file not found at {config_path}[/red]\n"
-            f"[dim]Omnitrade expects to be run from the project root "
-            f"(current working directory: {os.getcwd()}).[/dim]"
+            "[dim]Check the exchanges path in the shared runtime profile.[/dim]"
         )
         raise typer.Exit(EXIT_GENERAL_ERROR)
 
@@ -1272,7 +1290,7 @@ def venues():
     if not registry_loaded:
         console.print(
             "\n[dim]Registry not loaded (instrument counts unavailable). "
-            "Run `onefill order --dry-run` with valid secrets to populate.[/dim]"
+            "Run `omnitrade-quant onefill order --dry-run` with valid secrets to populate.[/dim]"
         )
 
     raise typer.Exit(0)
@@ -1290,9 +1308,9 @@ def instruments(
     """List available trading pairs from the local instrument cache.
 
     Examples:
-        onefill instruments --base BTC
-        onefill instruments --venue binance --market perp
-        onefill instruments --refresh
+        omnitrade-quant onefill instruments --base BTC
+        omnitrade-quant onefill instruments --venue binance --market perp
+        omnitrade-quant onefill instruments --refresh
     """
     try:
         target_network = NetworkType(network)
@@ -1316,8 +1334,8 @@ def instruments(
             cache_age = await store.instrument_cache_age()
             if cache_age is None:
                 console.print(
-                    "[yellow]No instrument cache found. Run `onefill order --dry-run` "
-                    "or `onefill instruments --refresh` to populate it first.[/yellow]"
+                    "[yellow]No instrument cache found. Run `omnitrade-quant onefill order --dry-run` "
+                    "or `omnitrade-quant onefill instruments --refresh` to populate it first.[/yellow]"
                 )
                 return None
 
@@ -1380,7 +1398,7 @@ def instruments(
             filters.append(f"market={market}")
         filter_str = ", ".join(filters) if filters else "any"
         console.print(f"[dim]No instruments found for {filter_str}.[/dim]")
-        console.print("[dim]Run `onefill instruments --refresh` to update the cache.[/dim]")
+        console.print("[dim]Run `omnitrade-quant onefill instruments --refresh` to update the cache.[/dim]")
         raise typer.Exit(0)
 
     table = Table(title=f"Instruments (cached: {cache_age[:19]})", show_header=True, header_style="bold")
@@ -1412,898 +1430,3 @@ def instruments(
     console.print(table)
     console.print(f"\n[dim]{len(rows)} instrument(s). Cached at {cache_age[:19]}.[/dim]")
     raise typer.Exit(0)
-
-
-# ── arb command group ──────────────────────────────────────────────
-
-arb_app = typer.Typer(name="arb", help="Funding rate arbitrage scanner.")
-app.add_typer(arb_app)
-
-
-@arb_app.command(name="scan")
-def arb_scan(
-    base: str | None = typer.Option(None, "--base", help="Comma-separated base assets, e.g. BTC,ETH"),
-    min_spread: float = typer.Option(0.0, "--min-spread", help="Minimum absolute funding rate spread"),
-    json_output: bool = typer.Option(False, "--json", help="Machine-readable JSON output"),
-) -> None:
-    """Scan funding rate spreads across all perp pairs on all venues."""
-    from src.strategy.funding_arb.comparator import FundingSpread
-
-    async def _scan() -> list[FundingSpread]:
-        from src.cli.bootstrap import build_arb_scanner
-
-        _exchanges, _registry, store, cache, pair_matcher, comparator = await build_arb_scanner()
-
-        base_list = [b.strip() for b in base.split(",")] if base else None
-        pairs = pair_matcher.find_pairs(base_filter=base_list)
-
-        if not pairs:
-            console.print("[yellow]No cross-venue perp pairs found.[/yellow]")
-            console.print("[dim]Run 'onefill order --dry-run' first to populate the instrument cache.[/dim]")
-            raise typer.Exit(1)
-
-        # Collect all unique instruments across pairs
-        seen: set[tuple[str, str]] = set()
-        all_instruments = []
-        for p in pairs:
-            for inst in (p.instrument_a, p.instrument_b):
-                key = (inst.venue, inst.venue_symbol)
-                if key not in seen:
-                    seen.add(key)
-                    all_instruments.append(inst)
-
-        # Refresh funding rates
-        comparator._min_spread = min_spread
-        await cache.refresh(all_instruments)
-
-        # Build rates lookup
-        rates: dict[tuple[str, str], dict] = {}
-        for inst in all_instruments:
-            entry = cache.get(inst.venue, inst.venue_symbol)
-            if entry is not None:
-                rates[(inst.venue, inst.venue_symbol)] = entry
-
-        # Compare
-        spreads = comparator.compare_all(pairs, rates)
-
-        # Persist snapshots for every rate we just fetched
-        for inst in all_instruments:
-            entry = cache.get(inst.venue, inst.venue_symbol)
-            if entry is not None:
-                await store.insert_funding_snapshot(
-                    venue=inst.venue,
-                    symbol=inst.venue_symbol,
-                    funding_rate=entry["funding_rate"],
-                    next_funding_time=entry["next_funding_time"],
-                )
-
-        # Clean up exchange sessions
-        for ex in _exchanges.values():
-            with contextlib.suppress(Exception):
-                await ex.close()
-
-        return spreads
-
-    spreads = asyncio.run(_scan())
-
-    if json_output:
-        data = [
-            {
-                "base": s.pair.base,
-                "venue_a": s.pair.venue_a,
-                "venue_b": s.pair.venue_b,
-                "rate_a": s.rate_a,
-                "rate_b": s.rate_b,
-                "spread": s.spread,
-                "spread_pct_annual": s.spread_pct_annual,
-                "signal": s.signal,
-            }
-            for s in spreads
-            if s.spread is not None
-        ]
-        console.print(json.dumps(data, indent=2, default=str))
-        raise typer.Exit(0)
-
-    # Rich table output
-    if not spreads or all(s.spread is None for s in spreads):
-        console.print("[yellow]No funding rate data available.[/yellow]")
-        raise typer.Exit(1)
-
-    table = Table(title="Funding Rate Arbitrage Scanner")
-    table.add_column("Base", style="bold")
-    table.add_column("Venue A", style="cyan")
-    table.add_column("Rate A", justify="right")
-    table.add_column("Venue B", style="cyan")
-    table.add_column("Rate B", justify="right")
-    table.add_column("Spread", justify="right")
-    table.add_column("APR Est.", justify="right")
-    table.add_column("Signal", style="bold")
-
-    for s in spreads:
-        if s.spread is None or s.rate_a is None or s.rate_b is None:
-            continue
-        rate_a_str = f"{s.rate_a * 100:.4f}%"
-        rate_b_str = f"{s.rate_b * 100:.4f}%"
-        spread_str = f"{s.spread * 100:.4f}%"
-        apr_str = f"{s.spread_pct_annual:.2f}%" if s.spread_pct_annual is not None else "—"
-        signal_style = _signal_style(s.signal)
-
-        table.add_row(
-            s.pair.base,
-            s.pair.venue_a,
-            rate_a_str,
-            s.pair.venue_b,
-            rate_b_str,
-            spread_str,
-            apr_str,
-            signal_style,
-        )
-
-    console.print(table)
-    console.print(f"\n[dim]{len(spreads)} pair(s) scanned.[/dim]")
-
-
-@arb_app.command(name="testnet-smoke")
-def arb_testnet_smoke(
-    symbol: str = typer.Option("BTC", "--symbol", help="Base asset to check on selected venues"),
-    market_type: str = typer.Option("perp", "--market", help="Market type: perp or spot"),
-    venues: str = typer.Option("arcus,hyperliquid,binance", "--venues", help="Comma-separated venues"),
-    account: bool = typer.Option(False, "--account", help="Read testnet balances when credentials are configured"),
-    json_output: bool = typer.Option(False, "--json", help="Machine-readable JSON output"),
-) -> None:
-    """Validate Arcus, Hyperliquid, and Binance testnet access without submitting orders."""
-    from src.exchange.factory import ExchangeFactory
-
-    async def _smoke() -> list[dict[str, Any]]:
-        requested = tuple(dict.fromkeys(item.strip().lower() for item in venues.split(",") if item.strip()))
-        supported = {"arcus", "hyperliquid", "binance"}
-        if not requested or any(name not in supported for name in requested):
-            raise RuntimeError(f"venues must be selected from {', '.join(sorted(supported))}")
-        if market_type not in {"perp", "spot"}:
-            raise RuntimeError("market must be perp or spot")
-        # Smoke checks are explicitly read-only.  Build disabled adapters in
-        # memory so a public testnet check never requires changing the repo
-        # default, which remains disabled for live execution.
-        selected, secrets = load_exchange_configuration(target_network=NetworkType.TESTNET, venues=requested)
-        exchanges = await ExchangeFactory.initialize_exchanges(selected, secrets, fail_fast=True)
-        rows: list[dict[str, Any]] = []
-        try:
-            for venue in requested:
-                exchange = exchanges.get(venue)
-                if exchange is None:
-                    rows.append(
-                        {
-                            "venue": venue,
-                            "network": "testnet",
-                            "status": "unavailable",
-                            "error": "adapter initialization failed",
-                        }
-                    )
-                    continue
-                markets = await exchange.list_markets()
-                candidates = [
-                    item
-                    for item in markets
-                    if item.base.symbol.upper() == symbol.upper()
-                    and item.market_type == market_type
-                    and item.listing_status == "trading"
-                ]
-                if not candidates:
-                    rows.append(
-                        {
-                            "venue": venue,
-                            "network": exchange.network_type.value,
-                            "status": "no_market",
-                            "error": f"no active {symbol.upper()} {market_type} market",
-                        }
-                    )
-                    continue
-                instrument = candidates[0]
-                book = await exchange.fetch_orderbook(instrument.venue_symbol, limit=5)
-                if venue == "arcus":
-                    credentials_configured = bool(
-                        getattr(exchange, "api_key", None) and getattr(exchange, "_signer", None)
-                    )
-                else:
-                    credentials_configured = exchange.has_credentials()
-                row: dict[str, Any] = {
-                    "venue": venue,
-                    "network": exchange.network_type.value,
-                    "symbol": instrument.venue_symbol,
-                    "market": instrument.market_type,
-                    "status": "ok",
-                    "bids": len(book.get("bids", [])),
-                    "asks": len(book.get("asks", [])),
-                    "order_capabilities": exchange.order_capabilities(instrument).__dict__,
-                    "credentials_configured": credentials_configured,
-                }
-                if account and credentials_configured:
-                    try:
-                        balance = await exchange.fetch_balance()
-                        row["account_status"] = "ok"
-                        row["balance_assets"] = sorted(balance.get("free", balance.get("total", {})))
-                    except Exception as exc:
-                        row["account_status"] = "failed"
-                        row["account_error"] = str(exc)
-                elif account:
-                    row["account_status"] = "skipped_no_credentials"
-                rows.append(row)
-        finally:
-            for exchange in exchanges.values():
-                with contextlib.suppress(Exception):
-                    await exchange.close()
-        return rows
-
-    try:
-        rows = asyncio.run(_smoke())
-    except (FileNotFoundError, RuntimeError, ValueError) as exc:
-        console.print(f"[red]Testnet smoke failed: {exc}[/red]")
-        raise typer.Exit(EXIT_GENERAL_ERROR) from exc
-    if any(row.get("status") != "ok" for row in rows):
-        if json_output:
-            console.print(json.dumps(rows, indent=2, default=str), markup=False)
-        else:
-            console.print(rows)
-        raise typer.Exit(EXIT_GENERAL_ERROR)
-    if json_output:
-        console.print(json.dumps(rows, indent=2, default=str), markup=False)
-    else:
-        table = Table(title="Arcus + Hyperliquid + Binance Testnet Smoke")
-        table.add_column("Venue")
-        table.add_column("Network")
-        table.add_column("Symbol")
-        table.add_column("Market")
-        table.add_column("Bids", justify="right")
-        table.add_column("Asks", justify="right")
-        for row in rows:
-            table.add_row(
-                row["venue"], row["network"], row["symbol"], row["market"], str(row["bids"]), str(row["asks"])
-            )
-        console.print(table)
-
-
-@arb_app.command(name="testnet-canary")
-def arb_testnet_canary(
-    venue_a: str = typer.Option("arcus", "--venue-a"),
-    venue_b: str = typer.Option("hyperliquid", "--venue-b"),
-    base: str = typer.Option("BTC", "--base"),
-    symbol_a: str | None = typer.Option(None, "--symbol-a"),
-    symbol_b: str | None = typer.Option(None, "--symbol-b"),
-    quantity: float = typer.Option(0.001, "--quantity"),
-    direction: str = typer.Option("buy_a_sell_b", "--direction"),
-    max_notional_usd: float = typer.Option(25.0, "--max-notional-usd"),
-    confirmation: str = typer.Option("", "--confirm", help="Must be TESTNET_CANARY"),
-    json_output: bool = typer.Option(False, "--json"),
-) -> None:
-    """Run one explicitly confirmed testnet hedge and immediately close it."""
-    from src.arbitrage.canary import CONFIRMATION_TOKEN, CanaryRequest, TestnetCanary
-    from src.cli.bootstrap import build_store
-    from src.exchange.factory import ExchangeFactory
-
-    if confirmation != CONFIRMATION_TOKEN:
-        console.print(f"[red]Refusing canary: pass --confirm {CONFIRMATION_TOKEN}[/red]")
-        raise typer.Exit(EXIT_REJECTED)
-
-    async def _run() -> tuple[Any, dict[str, Any]]:
-        selected_names = (venue_a.lower(), venue_b.lower())
-        selected, secrets = load_exchange_configuration(target_network=NetworkType.TESTNET, venues=selected_names)
-        exchanges = await ExchangeFactory.initialize_exchanges(selected, secrets, fail_fast=True)
-        store = await build_store()
-        try:
-            result = await TestnetCanary(exchanges, store).run(
-                CanaryRequest(
-                    base=base,
-                    venue_a=selected_names[0],
-                    venue_b=selected_names[1],
-                    quantity_base=quantity,
-                    direction=direction,
-                    symbol_a=symbol_a,
-                    symbol_b=symbol_b,
-                    max_notional_usd=max_notional_usd,
-                    confirmation=confirmation,
-                )
-            )
-            return result, {"venues": selected_names, "network": "testnet"}
-        finally:
-            await store.close()
-            for exchange in exchanges.values():
-                with contextlib.suppress(Exception):
-                    await exchange.close()
-
-    try:
-        result, context = asyncio.run(_run())
-    except (FileNotFoundError, RuntimeError, ValueError) as exc:
-        console.print(f"[red]Testnet canary failed before submission: {exc}[/red]")
-        raise typer.Exit(EXIT_GENERAL_ERROR) from exc
-    payload = {
-        **context,
-        "status": result.status,
-        "direction": result.direction,
-        "venue_a": result.venue_a,
-        "venue_b": result.venue_b,
-        "symbol_a": result.symbol_a,
-        "symbol_b": result.symbol_b,
-        "quantity_base": result.quantity_base,
-        "buy_price": result.buy_price,
-        "sell_price": result.sell_price,
-        "error": result.error,
-        "opening_cycle_id": result.opening.cycle.cycle_id if result.opening else None,
-        "closing_status": result.closing.status if result.closing else None,
-    }
-    if json_output:
-        console.print(json.dumps(payload, indent=2, default=str), markup=False)
-    else:
-        console.print(payload)
-    if result.status == "CLOSED":
-        return
-    raise typer.Exit(EXIT_NEEDS_MANUAL if result.status == "RECOVERY" else EXIT_GENERAL_ERROR)
-
-
-@arb_app.command(name="run")
-def arb_run(
-    min_spread: float = typer.Option(0.01, "--min-spread", help="Minimum abs funding rate spread to open"),
-    exit_spread: float = typer.Option(0.001, "--exit-spread", help="Spread below which to close position"),
-    notional: float = typer.Option(1000.0, "--notional", help="USD notional per leg"),
-    interval: int = typer.Option(60, "--interval", help="Seconds between scans"),
-    max_positions: int = typer.Option(5, "--max-positions", help="Max concurrent hedged positions"),
-    base: str | None = typer.Option(None, "--base", help="Comma-separated base assets, e.g. BTC,ETH"),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Scan and log without executing orders"),
-) -> None:
-    """Continuously scan, auto-open hedged positions, and auto-close when spreads narrow.
-
-    Press Ctrl+C to stop gracefully.
-    """
-    from src.cli.bootstrap import build_arb_scanner, build_orchestrator
-    from src.strategy.funding_arb.runner import ArbConfig, AutoArbRunner
-
-    async def _run() -> None:
-        _exchanges, registry, store, cache, pair_matcher, comparator = await build_arb_scanner()
-
-        from src.strategy.funding_arb.monitor import FundingRateMonitor
-        from src.strategy.funding_arb.position_manager import HedgedPositionManager
-
-        position_manager = HedgedPositionManager(store)
-        monitor = FundingRateMonitor(
-            registry,
-            cache,
-            pair_matcher,
-            comparator,
-            position_manager,
-            store,
-        )
-
-        # Build orchestrator once and reuse for all orders
-        orch = await build_orchestrator(
-            _exchanges=dict(_exchanges.items()),
-            _store=store,
-            use_websocket=False,  # polling mode for daemon
-        )
-
-        async def _submit(intent) -> dict:
-            return await orch.submit(intent)
-
-        config = ArbConfig(
-            min_spread_pct=min_spread,
-            exit_spread_pct=exit_spread,
-            notional_per_leg=notional,
-            max_positions=max_positions,
-            interval_seconds=interval,
-            dry_run=dry_run,
-        )
-        base_list = [b.strip() for b in base.split(",")] if base else None
-
-        runner = AutoArbRunner(monitor, position_manager, _submit, config, base_filter=base_list)
-        try:
-            await runner.run()
-        except asyncio.CancelledError:
-            pass
-        finally:
-            for ex in _exchanges.values():
-                with contextlib.suppress(Exception):
-                    await ex.close()
-
-    try:
-        asyncio.run(_run())
-    except KeyboardInterrupt:
-        console.print("\n[dim]AutoArb daemon stopped.[/dim]")
-
-
-@arb_app.command(name="positions")
-def arb_positions(
-    json_output: bool = typer.Option(False, "--json", help="Machine-readable JSON output"),
-) -> None:
-    """List open hedged funding-rate arbitrage positions."""
-    from src.strategy.funding_arb.position_manager import HedgedPositionManager
-
-    async def _list() -> list:
-        from src.cli.bootstrap import build_store
-
-        store = await build_store()
-        pm = HedgedPositionManager(store)
-        return await pm.get_open_positions()
-
-    positions = asyncio.run(_list())
-
-    if json_output:
-        data = [
-            {
-                "position_id": p.position_id,
-                "base": p.pair.base,
-                "venue_long": p.pair.venue_a,
-                "venue_short": p.pair.venue_b,
-                "notional_per_leg": p.notional_per_leg,
-                "rate_at_open_a": p.rate_at_open_a,
-                "rate_at_open_b": p.rate_at_open_b,
-                "intent_open": p.intent_open,
-                "status": p.status,
-            }
-            for p in positions
-        ]
-        console.print(json.dumps(data, indent=2, default=str))
-        raise typer.Exit(0)
-
-    if not positions:
-        console.print("[dim]No open hedged positions.[/dim]")
-        raise typer.Exit(0)
-
-    table = Table(title="Open Hedged Positions")
-    table.add_column("ID", style="bold")
-    table.add_column("Base")
-    table.add_column("Long", style="green")
-    table.add_column("Short", style="red")
-    table.add_column("Notional", justify="right")
-    table.add_column("Rate A (open)", justify="right")
-    table.add_column("Rate B (open)", justify="right")
-    table.add_column("Status")
-
-    for p in positions:
-        table.add_row(
-            p.position_id,
-            p.pair.base,
-            p.pair.venue_a,
-            p.pair.venue_short,
-            f"${p.notional_per_leg:,.0f}",
-            f"{p.rate_at_open_a * 100:.4f}%" if p.rate_at_open_a else "—",
-            f"{p.rate_at_open_b * 100:.4f}%" if p.rate_at_open_b else "—",
-            p.status,
-        )
-
-    console.print(table)
-    console.print(f"\n[dim]{len(positions)} open position(s).[/dim]")
-
-
-@arb_app.command(name="history")
-def arb_history(
-    base: str = typer.Argument(..., help="Base asset, e.g. BTC"),
-    venue: str = typer.Option("hyperliquid", "--venue", help="Venue to query history for"),
-    limit: int = typer.Option(100, "--limit", help="Max rows to return"),
-    json_output: bool = typer.Option(False, "--json", help="Machine-readable JSON output"),
-) -> None:
-    """View funding rate history for a base asset on a venue."""
-
-    async def _history() -> list[dict]:
-        from src.cli.bootstrap import build_store
-        from src.market.registry import InstrumentRegistry, instrument_from_row
-
-        store = await build_store()
-        registry = InstrumentRegistry()
-        try:
-            rows = await store.load_instruments_by_query()
-            for row in rows:
-                registry.add(instrument_from_row(row))
-        except Exception:
-            pass
-
-        # Find the instrument symbol for this base + venue + perp
-        inst = registry.find_one(
-            base=base,
-            venue=venue,
-            market_type="perp",
-            quote_preference=["USDT", "USDC", "USD"],
-        )
-        symbol = inst.venue_symbol if inst else f"{base}/USDT:USDT"
-        return await store.get_funding_history(venue=venue, symbol=symbol, limit=limit)
-
-    rows = asyncio.run(_history())
-
-    if json_output:
-        console.print(json.dumps(rows, indent=2, default=str))
-        raise typer.Exit(0)
-
-    if not rows:
-        console.print(f"[yellow]No funding rate history for {base} on {venue}.[/yellow]")
-        console.print("[dim]Run 'onefill arb scan' first to populate data.[/dim]")
-        raise typer.Exit(1)
-
-    table = Table(title=f"Funding Rate History — {base} on {venue}")
-    table.add_column("Time", style="dim")
-    table.add_column("Funding Rate", justify="right")
-    table.add_column("Mark Price", justify="right")
-    table.add_column("Next Funding", justify="right")
-
-    for r in rows:
-        fr_str = f"{r['funding_rate'] * 100:.4f}%" if r.get("funding_rate") else "—"
-        mp_str = f"${r['mark_price']:,.2f}" if r.get("mark_price") else "—"
-        nft = r.get("next_funding_time")
-        nft_str = f"{nft:.0f}" if nft else "—"
-        table.add_row(r.get("fetched_at", "")[:19], fr_str, mp_str, nft_str)
-
-    console.print(table)
-    console.print(f"\n[dim]{len(rows)} row(s).[/dim]")
-
-
-# ── watch command group ────────────────────────────────────────────
-
-watch_app = typer.Typer(name="watch", help="Price watch & alert daemon.")
-app.add_typer(watch_app)
-
-
-@watch_app.command(name="run")
-def watch_run(
-    interval: int = typer.Option(600, "--interval", help="Seconds between scans"),
-    timeframe: str = typer.Option("5m", "--timeframe", help="OHLCV candle timeframe"),
-    strategy: str = typer.Option("pair_band", "--strategy", help="Strategy name"),
-    window_days: int = typer.Option(5, "--window-days", help="Lookback window in days"),
-    history_days: int = typer.Option(
-        365, "--history-days", help="Startup seed horizon in days (only used when the store has no candles yet)"
-    ),
-    seed_intervals: str = typer.Option(
-        "5m,1h,4h,1d",
-        "--seed-intervals",
-        help="Comma-separated candle intervals to seed at startup",
-    ),
-    mtf_interval: str = typer.Option(
-        "1d", "--mtf-interval", help="Coarse interval for the MTF buy gate (empty to disable)"
-    ),
-    mtf_sma: int = typer.Option(10, "--mtf-sma", help="SMA lookback (in coarse bars) for the MTF buy gate"),
-    buy_drawdown_pct: float = typer.Option(
-        0.10, "--buy-drop-pct", help="Alert BUY when price falls >= buy-drop-pct from window high"
-    ),
-    sell_rise_pct: float = typer.Option(
-        0.15, "--sell-rise-pct", help="Alert SELL when price rises >= sell-rise-pct above buy price"
-    ),
-    signal_cooldown_hours: float = typer.Option(
-        6.0, "--signal-cooldown-hours", help="Min interval between same-direction signals per asset"
-    ),
-    telegram_cmd_interval: int = typer.Option(
-        120, "--telegram-cmd-interval", help="Seconds between Telegram command polls (subscribe/unsubscribe)"
-    ),
-    heartbeat: int = typer.Option(14400, "--heartbeat", help="Seconds between liveness heartbeats (default 4h)"),
-    network: str = typer.Option(None, "--network", help="testnet or mainnet (default: exchanges.yaml)"),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Evaluate alerts without sending Telegram"),
-) -> None:
-    """Run the price-watch daemon (Ctrl+C to stop)."""
-    from src.cli.bootstrap import build_price_watcher
-    from src.market.instrument import NetworkType
-
-    async def _run() -> None:
-        w = await build_price_watcher(
-            target_network=NetworkType(network) if network else None,
-            interval_seconds=interval,
-            timeframe=timeframe,
-            strategy=strategy,
-            window_days=window_days,
-            history_days=history_days,
-            seed_intervals=[s.strip() for s in seed_intervals.split(",") if s.strip()],
-            mtf_interval=mtf_interval,
-            mtf_sma=mtf_sma,
-            buy_drawdown_pct=buy_drawdown_pct,
-            sell_rise_pct=sell_rise_pct,
-            signal_cooldown_hours=signal_cooldown_hours,
-            telegram_cmd_interval_seconds=telegram_cmd_interval,
-            heartbeat_interval_seconds=heartbeat,
-            dry_run=dry_run,
-        )
-        watcher_ref["watcher"] = w
-        try:
-            await w.run()
-        finally:
-            await w.close()
-
-    watcher_ref: dict = {}
-    try:
-        asyncio.run(_run())
-    except KeyboardInterrupt:
-        console.print("\n[dim]Price watch daemon stopped.[/dim]")
-        # Ctrl+C tears down the daemon's event loop, so a notice sent inside run()
-        # would be dropped before the Telegram request completes. Send the "stopped"
-        # notice in a fresh loop; TelegramSender builds its own session, independent
-        # of the closed loop.
-        w = watcher_ref.get("watcher")
-        if w is not None:
-            try:
-                asyncio.run(
-                    w._notify("🔴 价格监控已停止 · " + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
-                )
-            except Exception:
-                logger.exception("failed to send stop notice")
-
-
-@watch_app.command(name="backfill")
-def watch_backfill(
-    timeframe: str = typer.Option("5m", "--timeframe", help="OHLCV candle timeframe"),
-    window_days: int = typer.Option(5, "--window-days", help="Lookback window in days"),
-    history_days: int = typer.Option(
-        365, "--history-days", help="Startup seed horizon in days (only used when the store has no candles yet)"
-    ),
-    seed_intervals: str = typer.Option(
-        "5m,1h,4h,1d",
-        "--seed-intervals",
-        help="Comma-separated candle intervals to seed",
-    ),
-    network: str = typer.Option(None, "--network", help="testnet or mainnet (default: exchanges.yaml)"),
-) -> None:
-    """Backfill the candle window for every watchlist asset."""
-    from src.cli.bootstrap import build_price_watcher
-    from src.market.instrument import NetworkType
-
-    async def _bf() -> None:
-        watcher = await build_price_watcher(
-            target_network=NetworkType(network) if network else None,
-            timeframe=timeframe,
-            window_days=window_days,
-            history_days=history_days,
-            seed_intervals=[s.strip() for s in seed_intervals.split(",") if s.strip()],
-            dry_run=True,
-        )
-        try:
-            await watcher.backfill()
-        finally:
-            await watcher.close()
-
-    asyncio.run(_bf())
-    console.print("\n[green]Backfill complete.[/green]")
-
-
-# ── trades command group ────────────────────────────────────────────
-
-trades_app = typer.Typer(name="trades", help="Manual trade log (per-order journal).")
-app.add_typer(trades_app)
-
-
-@trades_app.command(name="record")
-def trades_record(
-    symbol: str = typer.Option(..., "--symbol", prompt="Symbol"),
-    side: str = typer.Option(..., "--side", prompt="Side (buy/sell)"),
-    qty: float = typer.Option(..., "--qty", prompt="Qty"),
-    price: float = typer.Option(..., "--price", prompt="Price"),
-    venue: str | None = typer.Option(None, "--venue", help="Venue (e.g. hyperliquid/binance)"),
-    tag: str | None = typer.Option(None, "--tag", help="Category label"),
-    fee: float | None = typer.Option(None, "--fee", help="Fee in USD"),
-    pnl: float | None = typer.Option(None, "--pnl", help="Known PnL in USD (if closed)"),
-    strategy: str | None = typer.Option(None, "--strategy", help="Strategy / signal label"),
-    reason: str | None = typer.Option(None, "--reason", help="Decision rationale"),
-    note: str | None = typer.Option(None, "--note", help="Free-form note"),
-    ts: str | None = typer.Option(None, "--ts", help="ISO timestamp (default: now)"),
-) -> None:
-    """Record one manual trade (a single order) in the trade log."""
-    from src.cli.bootstrap import build_store
-    from src.strategy.trade_log.models import TradeRecord
-
-    side_l = side.strip().lower()
-    if side_l not in ("buy", "sell"):
-        console.print("[red]side must be 'buy' or 'sell'.[/red]")
-        raise typer.Exit(EXIT_REJECTED)
-
-    rec = TradeRecord(
-        symbol=symbol.strip().upper(),
-        side=side_l,
-        qty=qty,
-        price=price,
-        venue=venue,
-        tag=tag,
-        fee_usd=fee,
-        pnl_usd=pnl,
-        strategy=strategy,
-        reason=reason,
-        note=note,
-        ts=ts,
-    )
-
-    async def _record() -> None:
-        store = await build_store()
-        try:
-            await store.record_trade(
-                trade_id=rec.id,
-                symbol=rec.symbol,
-                side=rec.side,
-                qty=rec.qty,
-                price=rec.price,
-                notional_usd=rec.notional_usd(),
-                ts=rec.ts,
-                venue=rec.venue,
-                tag=rec.tag,
-                fee_usd=rec.fee_usd,
-                pnl_usd=rec.pnl_usd,
-                strategy=rec.strategy,
-                reason=rec.reason,
-                note=rec.note,
-            )
-        finally:
-            await store.close()
-
-    asyncio.run(_record())
-    console.print(
-        f"[green]Recorded[/green] {rec.side} {rec.qty:g} {rec.symbol} @ {rec.price:g} "
-        f"(id {rec.id}, ~${rec.notional_usd():,.2f})"
-    )
-
-
-@trades_app.command(name="list")
-def trades_list(
-    tag: str | None = typer.Option(None, "--tag", help="Filter by tag"),
-    limit: int = typer.Option(200, "--limit", help="Max rows"),
-    json_output: bool = typer.Option(False, "--json", help="Machine-readable JSON output"),
-) -> None:
-    """List recorded trades, newest first."""
-    import json as _json
-
-    from src.cli.bootstrap import build_store
-
-    async def _list() -> list:
-        store = await build_store()
-        try:
-            return await store.list_trades(tag=tag, limit=limit)
-        finally:
-            await store.close()
-
-    rows = asyncio.run(_list())
-    if json_output:
-        console.print_json(_json.dumps(rows, ensure_ascii=False))
-        raise typer.Exit(0)
-
-    table = Table(title=f"Trade Log ({len(rows)} row(s))")
-    for col in ("ts", "symbol", "tag", "side", "qty", "price", "notional", "pnl", "strategy"):
-        table.add_column(col)
-    for r in rows:
-        table.add_row(
-            (r.get("ts") or "")[:19],
-            str(r.get("symbol") or ""),
-            str(r.get("tag") or ""),
-            str(r.get("side") or ""),
-            f"{r.get('qty') or 0:g}",
-            f"{r.get('price') or 0:g}",
-            f"{r.get('notional_usd') or 0:,.2f}",
-            f"{r.get('pnl_usd')}" if r.get("pnl_usd") is not None else "—",
-            str(r.get("strategy") or ""),
-        )
-    console.print(table)
-
-
-@trades_app.command(name="export")
-def trades_export(
-    fmt: str = typer.Option("csv", "--format", help="csv or json"),
-    out: str | None = typer.Option(None, "--out", help="Output file (default: stdout)"),
-    tag: str | None = typer.Option(None, "--tag", help="Filter by tag"),
-) -> None:
-    """Export recorded trades to CSV or JSON."""
-    from pathlib import Path as _Path
-
-    from src.cli.bootstrap import build_store
-    from src.strategy.trade_log.export import to_csv, to_json
-
-    async def _all() -> list:
-        store = await build_store()
-        try:
-            return await store.list_trades(tag=tag, limit=1_000_000)
-        finally:
-            await store.close()
-
-    rows = asyncio.run(_all())
-    data = to_json(rows) if fmt.lower() == "json" else to_csv(rows)
-    if out:
-        _Path(out).write_text(data, encoding="utf-8")
-        console.print(f"Exported {len(rows)} trade(s) to {out}")
-    else:
-        console.print(data)
-
-
-# ── backtest command group ────────────────────────────────────────────
-
-backtest_app = typer.Typer(name="backtest", help="Backtest the paired-band strategy on historical data.")
-app.add_typer(backtest_app)
-
-
-@backtest_app.command(name="run")
-def backtest_run(
-    days: int = typer.Option(30, "--days", help="History length in days"),
-    timeframe: str = typer.Option("5m", "--timeframe", help="OHLCV candle timeframe"),
-    capital: float = typer.Option(10000.0, "--capital", help="Starting cash (USD)"),
-    per_trade_usd: float = typer.Option(1000.0, "--per-trade-usd", help="Budget per buy signal"),
-    fee_rate: float = typer.Option(0.0005, "--fee-rate", help="Taker fee rate (fraction)"),
-    slippage_pct: float = typer.Option(0.001, "--slippage-pct", help="Fill slippage as a fraction of next-bar open"),
-    mtf_intervals: str = typer.Option(
-        "1d", "--mtf-intervals", help="Comma-separated coarse intervals for MTF context (empty to disable)"
-    ),
-    mtf_sma: int = typer.Option(10, "--mtf-sma", help="SMA lookback (in coarse bars) for the MTF trend gate"),
-    buy_drop: float = typer.Option(0.10, "--buy-drop", help="Buy when price falls >= buy-drop from window high"),
-    sell_rise: float = typer.Option(0.15, "--sell-rise", help="Sell when price rises >= sell-rise above buy price"),
-    window_days: int = typer.Option(5, "--window-days", help="Lookback window in days"),
-    cooldown: float = typer.Option(6.0, "--cooldown", help="Adjacent-signal cooldown in hours"),
-    strategy: str = typer.Option("pair_band", "--strategy", help="Strategy name"),
-    symbols: str | None = typer.Option(None, "--symbols", help="Comma-separated symbols (default: all watchlist)"),
-    network: str = typer.Option(None, "--network", help="testnet or mainnet (default: exchanges.yaml)"),
-    json_output: bool = typer.Option(False, "--json", help="Machine-readable JSON output"),
-) -> None:
-    """Backtest the paired-band rotation strategy on historical data."""
-    import json as _json
-
-    from src.cli.bootstrap import build_backtest
-    from src.market.instrument import NetworkType
-    from src.strategy.backtest import BacktestEngine, Portfolio, compute_metrics
-    from src.strategy.backtest.data import BacktestDataLoader
-    from src.strategy.candles import CandleService
-    from src.strategy.registry import get_strategy
-
-    async def _run() -> tuple:
-        symbol_list = [s.strip().upper() for s in symbols.split(",")] if symbols else None
-        exchanges, registry, watchlist, store = await build_backtest(
-            target_network=NetworkType(network) if network else None,
-            symbols=symbol_list,
-        )
-        try:
-            service = CandleService(exchanges, registry, store, timeframe)
-            mtf_list = tuple(s.strip() for s in mtf_intervals.split(",") if s.strip())
-            data = await BacktestDataLoader(service, days, mtf_intervals=mtf_list).load(watchlist)
-            events = BacktestEngine(
-                lambda: get_strategy(
-                    strategy,
-                    buy_drawdown_pct=buy_drop,
-                    sell_rise_pct=sell_rise,
-                    window_days=window_days,
-                    cooldown_hours=cooldown,
-                ),
-                slippage_pct=slippage_pct,
-                mtf_intervals=mtf_list,
-                mtf_sma=mtf_sma,
-            ).run(data)
-            port = Portfolio(capital, per_trade_usd, fee_rate)
-            for ev in events:
-                port.execute(ev)
-            return port, compute_metrics(port), len(data)
-        finally:
-            for ex in exchanges.values():
-                with contextlib.suppress(Exception):
-                    await ex.close()
-            with contextlib.suppress(Exception):
-                await store.close()
-
-    port, metrics, n = asyncio.run(_run())
-    if json_output:
-        console.print_json(_json.dumps({"metrics": metrics, "trades": port.trades}, ensure_ascii=False, default=str))
-        raise typer.Exit(0)
-
-    console.print(f"[dim]回测 {n} 个标的 · {len(port.trades)} 笔信号[/dim]")
-    table = Table(title="Backtest Metrics")
-    table.add_column("Metric")
-    table.add_column("Value")
-    for k, v in metrics.items():
-        table.add_row(k, f"{v:,.2f}" if isinstance(v, float) else str(v))
-    console.print(table)
-
-    if port.trades:
-        t = Table(title="Trades")
-        for col in ("ts", "symbol", "side", "qty", "price", "pnl"):
-            t.add_column(col)
-        for x in port.trades[:50]:
-            t.add_row(
-                str(x["ts"])[:16],
-                x["symbol"],
-                x["side"],
-                f"{x['qty']:.4f}",
-                f"{x['price']:.4f}",
-                f"{x['pnl']:.2f}" if x["pnl"] is not None else "—",
-            )
-        console.print(t)
-
-
-def _signal_style(signal: str) -> str:
-    if signal == "none":
-        return f"[dim]{signal}[/dim]"
-    if "open" in signal:
-        return f"[green]{signal}[/green]"
-    return signal
-
-
-if __name__ == "__main__":
-    app()

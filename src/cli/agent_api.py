@@ -28,10 +28,10 @@ async def submit_intent_from_dict(
     intent_dict: dict[str, Any],
     *,
     dry_run: bool = False,
-    exchanges_config_path: Path = Path("config/exchanges.yaml"),
+    exchanges_config_path: Path | None = None,
     secrets_config_path: Path | None = None,
-    sqlite_path: Path = Path("data/onefill.db"),
-    jsonl_dir: Path = Path("logs/"),
+    sqlite_path: Path | None = None,
+    jsonl_dir: Path | None = None,
     target_network: NetworkType | None = None,
 ) -> dict[str, Any]:
     """Submit an order from a plain dictionary (no CLI needed).
@@ -89,6 +89,8 @@ async def submit_intent_from_dict(
         target_network=target_network,
     )
     try:
-        return await orch.submit(intent, dry_run=dry_run)
+        from src.strategy.onefill.service import OneFillService
+
+        return await OneFillService(orch).submit(intent, dry_run=dry_run)
     finally:
         await orch.close()

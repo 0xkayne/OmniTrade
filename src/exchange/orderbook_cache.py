@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -186,6 +187,8 @@ class OrderbookCache:
         for ex in self._ws_exchanges.values():
             with contextlib.suppress(Exception):
                 await ex.close()
+        self._tasks.clear()
+        self._ws_exchanges.clear()
         self._cache.clear()
         self._stale_keys.clear()
 
@@ -223,6 +226,9 @@ class OrderbookCache:
         if not sym:
             return
         cache_key = _cache_key_for_stream(key, sym)
+        if ob.get("symbol") is not None and ob["symbol"] != sym:
+            self._cache.pop(cache_key, None)
+            return
         previous = self._cache.get(cache_key)
         sequence = ob.get("nonce")
         if previous and previous.sequence_id is not None and isinstance(sequence, int):
@@ -235,12 +241,23 @@ class OrderbookCache:
         bids_raw = ob.get("bids", [])
         asks_raw = ob.get("asks", [])
         if not bids_raw or not asks_raw:
+            self._cache.pop(cache_key, None)
             return
-        bids = _parse_side(bids_raw)
-        asks = _parse_side(asks_raw)
+        try:
+            bids = _parse_side(bids_raw)
+            asks = _parse_side(asks_raw)
+        except (ValueError, TypeError, IndexError, OverflowError):
+            self._cache.pop(cache_key, None)
+            return
         if not bids or not asks or bids[0][0] <= 0 or asks[0][0] <= 0:
+            self._cache.pop(cache_key, None)
             return
-        if bids[0][0] >= asks[0][0]:
+        if (
+            bids[0][0] >= asks[0][0]
+            or any(bids[index][0] <= bids[index + 1][0] for index in range(len(bids) - 1))
+            or any(asks[index][0] >= asks[index + 1][0] for index in range(len(asks) - 1))
+        ):
+            self._cache.pop(cache_key, None)
             return
         self._cache[_cache_key_for_stream(key, sym)] = _CacheEntry(
             bids=bids,
@@ -346,6 +363,10 @@ def _select_instruments(
 def _parse_side(raw_side: list) -> list[tuple[float, float]]:
     result = []
     for entry in raw_side:
-        if isinstance(entry, (list, tuple)):
-            result.append((float(entry[0]), float(entry[1])))
+        if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+            raise ValueError("Invalid orderbook level")
+        price, quantity = float(entry[0]), float(entry[1])
+        if not math.isfinite(price) or not math.isfinite(quantity) or price <= 0 or quantity <= 0:
+            raise ValueError("Invalid orderbook price or quantity")
+        result.append((price, quantity))
     return result

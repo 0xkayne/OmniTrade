@@ -16,9 +16,9 @@ from urllib.parse import urlparse
 
 from ccxt.base.errors import InvalidOrder, NetworkError
 
-from src.arbitrage.canary import CONFIRMATION_TOKEN, CanaryRequest, TestnetCanary
-from src.arbitrage.executor import HedgedExecutor
-from src.arbitrage.recovery import ArbitrageRecovery
+from src.arbitrage.spread.canary import CONFIRMATION_TOKEN, CanaryRequest, TestnetCanary
+from src.arbitrage.spread.executor import HedgedExecutor
+from src.arbitrage.spread.recovery import ArbitrageRecovery
 from src.cli.config import load_exchange_configuration
 from src.coordinator.intent import Intent
 from src.coordinator.leg_context import deserialize_leg_context, serialize_leg_context

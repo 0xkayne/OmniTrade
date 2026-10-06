@@ -1,0 +1,9 @@
+# Paths are resolved relative to this configuration file.
+# All trading programs for these accounts must use this same profile/database.
+exchanges: exchanges.yaml
+# Upgrade example: reuse the existing ledger to retain inventory and blocking state.
+# For a new installation, explicitly choose ../data/omnitrade.db instead.
+database: ../data/onefill.db
+audit: ../logs
+risk: risk.yaml
+watchlist: watchlist.yaml

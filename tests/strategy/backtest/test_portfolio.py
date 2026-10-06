@@ -40,3 +40,21 @@ def test_equity_marked_after_each_fill():
     assert p.equity_curve[-1][1] == pytest.approx(10000.0)  # cash 9000 + 10*100
     p.execute({"ts": T2, "symbol": "BTC", "direction": "sell", "price": 110})
     assert p.equity_curve[-1][1] == pytest.approx(10100.0)
+
+
+def test_entry_and_exit_fees_are_each_counted_once_in_roundtrip_pnl():
+    portfolio = Portfolio(capital=10_000, per_trade_usd=1000, fee_rate=0.001)
+    portfolio.execute({"ts": T1, "symbol": "BTC", "direction": "buy", "price": 100})
+    assert portfolio.positions["BTC"].avg_cost == pytest.approx(100.1)
+    portfolio.execute({"ts": T1, "symbol": "BTC", "direction": "buy", "price": 200})
+    assert portfolio.positions["BTC"].avg_cost == pytest.approx(2002 / 15)
+    portfolio.execute({"ts": T2, "symbol": "BTC", "direction": "sell", "price": 150})
+    assert portfolio.realized_pnl == pytest.approx(245.75)
+    assert portfolio.realized_pnl == pytest.approx(portfolio.cash - portfolio.capital)
+    assert sum(trade["fee"] for trade in portfolio.trades) == pytest.approx(4.25)
+
+
+@pytest.mark.parametrize("field,value", [("capital", 0), ("fee_rate", -0.01), ("per_trade_usd", float("nan"))])
+def test_invalid_simulation_parameters_are_rejected(field, value):
+    with pytest.raises(ValueError, match=field):
+        Portfolio(**{field: value})

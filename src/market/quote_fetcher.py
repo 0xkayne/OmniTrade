@@ -65,6 +65,8 @@ class QuoteFetcher:
         exchange = self._exchanges.get(instrument.venue)
         if exchange is None:
             raise ValueError(f"No exchange adapter for venue '{instrument.venue}'")
+        if getattr(exchange, "network_type", instrument.network) != instrument.network:
+            raise ValueError(f"Quote network mismatch: {instrument.instrument_key}")
 
         # Try WebSocket cache first
         quote: Quote | None = None

@@ -1,9 +1,12 @@
 """Tests for PersistenceStore.initialize()"""
 
+import asyncio
+import sqlite3
 from pathlib import Path
 
 import pytest
 
+from src.persistence.schema import INTENTS_TABLE, LEGS_TABLE
 from src.persistence.store import PersistenceStore
 
 
@@ -96,3 +99,20 @@ async def test_two_live_connections_do_not_corrupt_each_other(tmp_path):
     assert len(await s2.get_watch_candles("ETH", "hyperliquid", "1970-01-01")) == 1
     await s1.close()
     await s2.close()
+
+
+async def test_concurrent_startup_migrates_legacy_schema_once(tmp_path):
+    db = tmp_path / "legacy.db"
+    with sqlite3.connect(db) as connection:
+        connection.execute(INTENTS_TABLE)
+        connection.execute(LEGS_TABLE.replace("    planned_qty_native TEXT,\n", ""))
+    stores = [PersistenceStore(db, tmp_path / "logs") for _ in range(4)]
+    try:
+        results = await asyncio.gather(*(store.initialize() for store in stores), return_exceptions=True)
+        assert not [result for result in results if isinstance(result, BaseException)]
+        for store in stores:
+            cursor = await store._db.execute("PRAGMA table_info(legs)")
+            assert "planned_qty_native" in {row["name"] for row in await cursor.fetchall()}
+    finally:
+        for store in stores:
+            await store.close()

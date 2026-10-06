@@ -86,3 +86,11 @@ class TestParseQuotePreference:
     def test_trailing_comma(self):
         result = parse_quote_preference("USDT,")
         assert result == ["USDT"]
+
+
+@pytest.mark.parametrize(
+    "raw", ["binance=nan", "binance=inf", "=1", "binance=0.5,binance=0.5", "binance=1:buy:spot:1:ignored"]
+)
+def test_split_rejects_ambiguous_or_nonfinite_inputs(raw):
+    with pytest.raises(typer.BadParameter):
+        parse_split(raw)

@@ -245,9 +245,12 @@ async def test_read_only_account_and_position_require_supported_modes():
         await adapter.fetch_order_account(linear)
 
 
-async def test_connect_product_failure_closes_client_and_is_reported(monkeypatch):
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_connect_product_failure_closes_client_and_is_reported(monkeypatch, cleanup_fails):
     spot, coinm = _client("spot"), _client("coinm")
     coinm.load_markets.side_effect = RuntimeError("unavailable")
+    if cleanup_fails:
+        coinm.close.side_effect = RuntimeError("cleanup unavailable")
     monkeypatch.setattr(
         "src.exchange.binance._create_binance_client",
         lambda family, *args, **kwargs: {"spot": spot, "coinm": coinm}[family],
@@ -260,6 +263,32 @@ async def test_connect_product_failure_closes_client_and_is_reported(monkeypatch
         await adapter.fetch_balance({"account_family": "coinm"})
     await adapter.close()
     assert spot.close.await_count == 1
+
+
+async def test_connect_cancellation_finishes_all_product_initializers(monkeypatch):
+    clients = {family: _client(family) for family in ("spot", "usdm")}
+    ready = asyncio.Event()
+    started = set()
+    for family, client in clients.items():
+
+        async def load(current=family):
+            started.add(current)
+            if len(started) == len(clients):
+                ready.set()
+            await asyncio.Event().wait()
+
+        client.load_markets.side_effect = load
+    monkeypatch.setattr("src.exchange.binance._create_binance_client", lambda family, *args, **kwargs: clients[family])
+    adapter = BinanceExchange("binance", _config(list(clients)), {})
+    task = asyncio.create_task(adapter.connect())
+    await asyncio.wait_for(ready.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await adapter.close()
+    assert not adapter.clients
+    for client in clients.values():
+        client.close.assert_awaited_once()
 
 
 async def test_shared_contract_transport_budget_observes_both_clients():

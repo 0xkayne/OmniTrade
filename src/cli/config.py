@@ -25,7 +25,7 @@ def read_yaml_mapping(path: Path) -> dict[str, Any]:
 
 
 def load_exchange_configuration(
-    exchanges_config_path: Path = Path("config/exchanges.yaml"),
+    exchanges_config_path: Path | None = None,
     secrets_config_path: Path | None = None,
     *,
     target_network: NetworkType | None = None,
@@ -39,6 +39,10 @@ def load_exchange_configuration(
     venue's effective network. ``venues`` also selects normally disabled venues
     for the guarded testnet commands. Input configuration is not modified.
     """
+    if exchanges_config_path is None:
+        from src.cli.runtime import get_runtime_config
+
+        exchanges_config_path = get_runtime_config().exchanges
     document = read_yaml_mapping(exchanges_config_path)
     configured = document.get("exchanges", {})
     if not isinstance(configured, dict):

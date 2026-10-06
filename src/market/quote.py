@@ -53,6 +53,11 @@ class Quote:
         context = f"{self.instrument.venue}:{self.instrument.venue_symbol}"
         if not isfinite(self.fetched_at) or (self.exchange_at is not None and not isfinite(self.exchange_at)):
             raise ValueError(f"{context}: invalid quote timestamp")
+        if any(
+            not isfinite(value)
+            for value in (self.bid_price, self.ask_price, self.bid_size, self.ask_size, self.mid_price)
+        ):
+            raise ValueError(f"{context}: invalid top-of-book value")
         if self.age_ms > max_age_ms or self.fetched_at > time.time() + 1 or (self.exchange_at or 0) > time.time() + 1:
             raise ValueError(f"{context}: stale quote ({self.age_ms:.1f}ms)")
         for side, descending in ((self._bids, True), (self._asks, False)):

@@ -1,19 +1,9 @@
 #!/usr/bin/env python3
-"""Crash-recovery validation for Omnitrade.
+"""Crash-recovery validation for Omnitrade, using dry-run orders by default.
 
-Runs a sequence of dry-run orders, randomly sending SIGKILL to the
-process during one of them. After restart, verifies that ``onefill
-recover`` can see any partially-executed intents and that the SQLite
-state machine + JSONL audit log are consistent.
-
-Usage::
-
-    uv run python scripts/chaos_test.py --iterations 10          # quick smoke
-    uv run python scripts/chaos_test.py --iterations 100 --slow  # CI
-
-Requirements:
-- ``onefill`` must be installed as a console_script (``uv sync`` does this).
-- Exchange credentials must be configured for testnet (dry-run only in CI).
+Real testnet orders require both --execute and --network testnet. Every child
+request has a stable UUID; recovery addresses only that request, never other
+applications' intents in the shared ledger.
 """
 
 from __future__ import annotations
@@ -22,172 +12,194 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import random
-import signal
 import sqlite3
 import subprocess
 import sys
-import time
+import uuid
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
 logger = logging.getLogger(__name__)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Omnitrade chaos / crash-recovery test")
-    p.add_argument("--iterations", type=int, default=10, help="Number of chaos loops")
-    p.add_argument("--slow", action="store_true", help="Mark run as slow (for CI labelling)")
-    p.add_argument("--sqlite", type=Path, default=Path("data/onefill.db"), help="SQLite path")
-    p.add_argument("--jsonl-dir", type=Path, default=Path("logs"), help="JSONL audit directory")
-    return p.parse_args(argv)
+    parser = argparse.ArgumentParser(description="Omnitrade crash-recovery test (dry-run by default)")
+    parser.add_argument("--iterations", type=int, default=10)
+    parser.add_argument("--slow", action="store_true", help="Label an extended run")
+    parser.add_argument("--execute", action="store_true", help="Allow real testnet orders in crash trials")
+    parser.add_argument("--network", choices=("testnet",), help="Required explicitly with --execute")
+    parser.add_argument("--config", type=Path, default=os.environ.get("OMNITRADE_CONFIG"))
+    parser.add_argument("--sqlite", type=Path, help="Must match the shared runtime profile")
+    parser.add_argument("--jsonl-dir", type=Path, help="Must match the shared runtime profile")
+    args = parser.parse_args(argv)
+    if args.iterations <= 0:
+        parser.error("--iterations must be positive")
+    if args.execute and args.network != "testnet":
+        parser.error("Real orders require --execute --network testnet")
+
+    from src.cli.runtime import configure_runtime, get_database_path
+
+    runtime = configure_runtime(args.config)
+    database = get_database_path()
+    if args.sqlite is not None and args.sqlite.resolve() != database:
+        parser.error("--sqlite must match the shared runtime profile")
+    if args.jsonl_dir is not None and args.jsonl_dir.resolve() != runtime.audit:
+        parser.error("--jsonl-dir must match the shared runtime profile")
+    args.sqlite, args.jsonl_dir = database, runtime.audit
+    return args
 
 
-def _onefill_cmd() -> list[str]:
-    """Return the prefix for running onefill CLI."""
-    return ["uv", "run", "onefill"]
+def _onefill_cmd(config: Path | None = None) -> list[str]:
+    # Execute the actual console script, so killing this PID also stops the worker.
+    # Killing an outer `uv run` wrapper could leave its order process running.
+    executable = Path(sys.executable).with_name("omnitrade-quant")
+    command = [str(executable)]
+    if config is not None:
+        command.extend(("--config", str(config.resolve())))
+    return [*command, "onefill"]
 
 
-def run_order(dry_run: bool = True) -> subprocess.CompletedProcess:
-    """Run a single dry-run order via subprocess."""
-    return subprocess.run(
-        [
-            *_onefill_cmd(),
-            "order",
-            "--dry-run" if dry_run else "--yes",
-            "--base",
-            "BTC",
-            "--quote-preference",
-            "USDT",
-            "--product",
-            "spot",
-            "--side",
-            "buy",
-            "--type",
-            "market",
-            "--total-notional-usd",
-            "100",
-            "--split",
-            "binance=0.5,hyperliquid=0.5",
-            "--json",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+def order_command(intent_id: str, *, execute: bool = False, config: Path | None = None) -> list[str]:
+    return [
+        *_onefill_cmd(config),
+        "order",
+        "--intent-id",
+        intent_id,
+        "--yes" if execute else "--dry-run",
+        "--network",
+        "testnet",
+        "--base",
+        "BTC",
+        "--quote-preference",
+        "USDT",
+        "--product",
+        "spot",
+        "--side",
+        "buy",
+        "--type",
+        "market",
+        "--total-notional-usd",
+        "20",
+        "--split",
+        "binance=1.0",
+        "--json",
+    ]
+
+
+def _intent_status(sqlite_path: Path, intent_id: str) -> str | None:
+    if not sqlite_path.exists():
+        return None  # The child can be killed before it creates the request.
+    with closing(sqlite3.connect(sqlite_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        exists = connection.execute("SELECT 1 FROM sqlite_master WHERE name='intents' AND type='table'").fetchone()
+        if exists is None:
+            return None
+        row = connection.execute("SELECT status FROM intents WHERE intent_id=?", (intent_id,)).fetchone()
+        return row[0] if row else None
+
+
+def recover_intent(intent_id: str, sqlite_path: Path, config: Path | None = None) -> bool:
+    from src.coordinator.state_machine import BLOCKING_STATE, TERMINAL_STATES
+
+    status = _intent_status(sqlite_path, intent_id)
+    if status is None:
+        logger.info("%s was not persisted before the child stopped", intent_id)
+        return True
+    if status not in TERMINAL_STATES:
+        result = subprocess.run(
+            [*_onefill_cmd(config), "recover", "--intent-id", intent_id, "--network", "testnet"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode:
+            logger.error("Recovery failed for %s: %s", intent_id, result.stderr or result.stdout)
+            return False
+        status = _intent_status(sqlite_path, intent_id)
+    if status not in TERMINAL_STATES or status == BLOCKING_STATE:
+        logger.error("%s remains unresolved: %s", intent_id, status)
+        return False
+    logger.info("%s settled as %s", intent_id, status)
+    return True
 
 
 def verify_db_consistency(sqlite_path: Path, jsonl_dir: Path) -> list[str]:
-    """Check SQLite and JSONL are internally consistent. Returns error messages."""
-    errors: list[str] = []
-
-    # 1. SQLite is readable
+    errors = []
+    if not sqlite_path.exists():
+        return [f"SQLite database was not created: {sqlite_path}"]
     try:
-        conn = sqlite3.connect(str(sqlite_path))
-        cursor = conn.execute("SELECT COUNT(*) FROM intents")
-        intent_count = cursor.fetchone()[0]
-        conn.close()
-        logger.info("SQLite: %d intent(s) in database", intent_count)
-    except Exception as e:
-        errors.append(f"SQLite error: {e}")
-        return errors
-
-    # 2. JSONL directory exists with today's file
-    today = time.strftime("%Y-%m-%d")
-    jsonl_file = jsonl_dir / f"audit-{today}.jsonl"
-    if jsonl_file.exists():
-        with open(jsonl_file) as f:
-            lines = f.readlines()
-        logger.info("JSONL: %d event(s) in today's audit log", len(lines))
-        # Quick parse check — every line should be valid JSON
-        for i, line in enumerate(lines):
-            try:
-                json.loads(line.strip())
-            except json.JSONDecodeError:
-                errors.append(f"JSONL line {i + 1} is not valid JSON")
-    else:
-        logger.info("JSONL: no audit file for today (no real orders executed)")
-
+        with closing(sqlite3.connect(sqlite_path.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                errors.append("SQLite quick_check failed")
+    except sqlite3.Error as exc:
+        errors.append(f"SQLite error: {exc}")
+    path = jsonl_dir / f"audit-{datetime.now(timezone.utc).date().isoformat()}.jsonl"
+    if path.exists():
+        with path.open() as handle:
+            for number, line in enumerate(handle, 1):
+                try:
+                    json.loads(line)
+                except json.JSONDecodeError:
+                    errors.append(f"JSONL line {number} is not valid JSON")
     return errors
 
 
-async def chaos_run(iterations: int, sqlite_path: Path, jsonl_dir: Path) -> int:
-    """Run *iterations* chaos loops. Returns exit code (0 = success)."""
+async def chaos_run(
+    iterations: int, sqlite_path: Path, jsonl_dir: Path, *, execute: bool = False, config: Path | None = None
+) -> int:
     failures = 0
-
-    for i in range(1, iterations + 1):
-        logger.info("=== Chaos iteration %d/%d ===", i, iterations)
-
-        # Run a normal dry-run first to warm up
-        result = run_order(dry_run=True)
-        if result.returncode not in (0, 2):  # 0=DRY_RUN, 2=REJECTED
-            logger.error("Warm-up dry-run failed: %s", result.stderr[-500:])
+    for index in range(iterations):
+        intent_id = str(uuid.uuid4())
+        command = order_command(intent_id, execute=execute, config=config)
+        logger.info(
+            "Trial %d/%d: %s (%s)", index + 1, iterations, intent_id, "testnet orders" if execute else "dry-run"
+        )
+        child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        interrupted = False
+        try:
+            if random.random() < 0.3:
+                await asyncio.sleep(random.uniform(0.5, 2.0))
+                if child.poll() is None:
+                    child.kill()
+                    interrupted = True
+            stdout, stderr = child.communicate(timeout=60)
+            if child.returncode and not interrupted:
+                logger.error("Child failed for %s: %s", intent_id, stderr or stdout)
+                failures += 1
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            logger.error("Child timed out for %s", intent_id)
             failures += 1
-            continue
-
-        # Run a real order — but kill it randomly mid-flight.
-        # Because we use testnet and a small notional, the financial
-        # risk is negligible even if the kill lands at a bad moment.
-        kill_probability = 0.3
-        if random.random() < kill_probability:
-            proc = subprocess.Popen(
-                [
-                    *_onefill_cmd(),
-                    "order",
-                    "--yes",
-                    "--base",
-                    "BTC",
-                    "--quote-preference",
-                    "USDT",
-                    "--product",
-                    "spot",
-                    "--side",
-                    "buy",
-                    "--type",
-                    "market",
-                    "--total-notional-usd",
-                    "20",
-                    "--split",
-                    "binance=1.0",
-                    "--json",
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            # Wait briefly, then kill
-            await asyncio.sleep(random.uniform(0.5, 2.0))
-            proc.send_signal(signal.SIGKILL)
-            proc.wait()
-            logger.info("SIGKILL sent to pid %d", proc.pid)
-
-            # 3. Recovery — query intents after crash
-            recover_result = subprocess.run(
-                [*_onefill_cmd(), "recover"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            logger.info("Recovery after crash: exit_code=%d", recover_result.returncode)
-
-        # 4. Verify consistency
-        errors = verify_db_consistency(sqlite_path, jsonl_dir)
-        if errors:
-            for e in errors:
-                logger.error("Consistency error: %s", e)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.communicate()
+        try:
+            if not recover_intent(intent_id, sqlite_path, config):
+                failures += 1
+        except subprocess.TimeoutExpired:
+            logger.error("Recovery timed out for %s; inspect this intent before continuing", intent_id)
             failures += 1
-
-    logger.info("Chaos test complete: %d/%d iterations successful", iterations - failures, iterations)
-    return 0 if failures == 0 else 1
+        for error in verify_db_consistency(sqlite_path, jsonl_dir):
+            logger.error(error)
+            failures += 1
+    logger.info("Chaos validation finished with %d failures", failures)
+    return int(bool(failures))
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        datefmt="%Y-%m-%dT%H:%M:%S",
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    return asyncio.run(
+        chaos_run(args.iterations, args.sqlite, args.jsonl_dir, execute=args.execute, config=args.config)
     )
-    return asyncio.run(chaos_run(args.iterations, args.sqlite, args.jsonl_dir))
 
 
 if __name__ == "__main__":

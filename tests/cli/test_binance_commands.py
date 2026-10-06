@@ -196,7 +196,9 @@ def test_smoke_order_cycle_uses_coordinator_and_requires_completed_cycle(monkeyp
         smoke_roundtrip=AsyncMock(return_value={"status": status, "orders_sent": orders_sent}),
         close=AsyncMock(),
     )
-    monkeypatch.setattr(main, "load_exchange_configuration", lambda **kwargs: ({"binance": {}}, {}))
+    monkeypatch.setattr(
+        main, "load_exchange_configuration", lambda **kwargs: ({"binance": {"account_id": "account-a"}}, {})
+    )
     initialize = AsyncMock(return_value={"binance": exchange})
     monkeypatch.setattr(ExchangeFactory, "initialize_exchanges", initialize)
     build = AsyncMock(return_value=orch)
@@ -209,6 +211,7 @@ def test_smoke_order_cycle_uses_coordinator_and_requires_completed_cycle(monkeyp
     exchange.submit_order.assert_not_awaited()
     orch.close.assert_awaited_once()
     assert build.call_args.kwargs["use_websocket"] is False
+    assert build.call_args.kwargs["_exchanges"]["binance"].execution_account_id == "account-a"
     assert initialize.call_args.args[0]["binance"]["market_families"] == ["spot"]
 
 
@@ -287,3 +290,34 @@ def test_execution_display_never_substitutes_planned_native_for_missing_or_zero_
     )
     assert result.exit_code == 4, result.output
     assert "1999" not in result.output
+
+
+@pytest.mark.parametrize("quantity", [0.0, None])
+def test_json_actual_quantity_and_owner_facts_are_preserved(quantity):
+    from src.cli.main import _to_json_output
+    from src.coordinator.intent import Intent
+
+    intent = Intent("preview", "BTC", ["USDT"], "spot", "buy", "market", 100, {"binance": 1})
+    result = _to_json_output(
+        {
+            "status": "ROLLED_BACK_FAILED",
+            "owner": "strategy",
+            "task_id": "job",
+            "completed_at": "2026-01-01T00:00:00+00:00",
+            "legs": [
+                {
+                    "venue": "binance",
+                    "planned_qty_base": 10,
+                    "filled_amount": quantity,
+                    "filled_qty_native": quantity,
+                    "dust_qty_native": "0.001",
+                }
+            ],
+        },
+        intent,
+    )
+    assert result["legs"][0]["qty_base"] == quantity
+    assert result["legs"][0]["dust_qty_native"] == "0.001"
+    assert result["aggregate"]["weighted_avg_price"] is None
+    assert result["aggregate"]["total_fee_usd"] is None
+    assert result["owner"] == "strategy" and result["completed_at"].startswith("2026-01-01")

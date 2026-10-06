@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
 from enum import Enum
+from math import isfinite
 from typing import Literal
 
 from .asset import Asset
@@ -40,6 +41,14 @@ class Instrument:
     quantity_unit: Literal["base", "contracts"] = "base"
 
     def __post_init__(self) -> None:
+        for name in ("min_qty", "qty_step", "price_step", "min_notional", "taker_fee_rate"):
+            value = getattr(self, name)
+            if not isfinite(value) or value < 0:
+                raise ValueError(f"{self.venue}:{self.venue_symbol}: invalid {name}")
+        if not isfinite(self.maker_fee_rate):
+            raise ValueError(f"{self.venue}:{self.venue_symbol}: invalid maker_fee_rate")
+        if self.max_leverage is not None and (not isfinite(self.max_leverage) or self.max_leverage <= 0):
+            raise ValueError(f"{self.venue}:{self.venue_symbol}: invalid max_leverage")
         if self.quantity_unit not in {"base", "contracts"}:
             raise ValueError(f"{self.venue}:{self.venue_symbol}: invalid quantity unit")
         size = Decimal(str(self.contract_size))

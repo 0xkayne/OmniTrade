@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import math
 import time
-from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -47,9 +46,19 @@ class RiskValidator:
         rl = cfg.get("rate_limit", {}) or {}
         self._rate_max_orders: int | None = rl.get("max_orders")
         self._rate_window: float = float(rl.get("window_seconds", 60))
-        self._order_timestamps: deque[float] = deque()
+        for name, value in (
+            ("max_notional_per_intent", self._max_notional),
+            ("daily_loss_limit_usd", self._daily_loss_limit),
+            ("max_venue_exposure_usd", self._max_venue_exposure),
+        ):
+            if value is not None and (isinstance(value, bool) or not math.isfinite(value) or value < 0):
+                raise ValueError(f"{name} must be nonnegative and finite, or null")
+        if self._rate_max_orders is not None and (type(self._rate_max_orders) is not int or self._rate_max_orders <= 0):
+            raise ValueError("rate_limit.max_orders must be a positive integer, or null")
+        if not math.isfinite(self._rate_window) or self._rate_window <= 0:
+            raise ValueError("rate_limit.window_seconds must be positive and finite")
 
-    async def check(self, intent: Intent, plan: Plan) -> RiskResult:
+    async def check(self, intent: Intent, plan: Plan, *, reserve_admission: bool = True) -> RiskResult:
         failures: list[str] = []
 
         # 1. Max notional per intent
@@ -86,30 +95,26 @@ class RiskValidator:
                         f"venue {leg.venue} exposure ${venue_exposure:,.2f} exceeds max ${self._max_venue_exposure:,.2f}"
                     )
 
-        # 4. Rate limiting (in-memory sliding window)
-        if self._rate_max_orders is not None:
-            now = time.time()
-            cutoff = now - self._rate_window
-            while self._order_timestamps and self._order_timestamps[0] < cutoff:
-                self._order_timestamps.popleft()
-            if len(self._order_timestamps) >= self._rate_max_orders:
-                failures.append(f"rate limit: {self._rate_max_orders} orders per {self._rate_window:.0f}s")
-            else:
-                self._order_timestamps.append(now)
+        # The execution lock serializes this durable counter across CLI processes.
+        if self._rate_max_orders is not None and not await self._store.record_execution_admission(
+            self._rate_max_orders, self._rate_window, reserve=reserve_admission and not failures
+        ):
+            failures.append(f"rate limit: {self._rate_max_orders} orders per {self._rate_window:.0f}s")
 
         return RiskResult(is_allowed=(len(failures) == 0), failures=failures)
 
     async def _venue_exposure(self, venue: str, plan: Plan) -> float | None:
         exchange = self._exchanges.get(venue)
         legs = [leg for leg in plan.legs if leg.venue == venue]
+        incoming = sum(leg.planned_notional_usd for leg in legs)
         if exchange is None:
-            return await self._store.get_venue_exposure(venue)
+            return (await self._store.get_venue_exposure(venue) or 0.0) + incoming
         instruments = {inst.venue_symbol: inst for inst in await exchange.list_markets()}
         if not any(
             inst.market_type == "perp" and exchange.order_capabilities(inst).has_position_validation
             for inst in instruments.values()
         ):
-            return await self._store.get_venue_exposure(venue)
+            return (await self._store.get_venue_exposure(venue) or 0.0) + incoming
         positions = await exchange.fetch_order_positions()
         total = await self._store.get_venue_exposure(venue, market_type="spot") or 0.0
         for position in positions:
@@ -124,4 +129,4 @@ class RiskValidator:
                 raise ValueError(f"{venue}: cannot value an existing position")
             total += inst.quote_notional(abs(position.qty_native), position.mark_price)
         # Opens are restricted to adding same-direction exposure by position validation.
-        return total + sum(leg.planned_notional_usd for leg in legs)
+        return total + incoming

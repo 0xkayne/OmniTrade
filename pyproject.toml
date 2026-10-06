@@ -24,7 +24,10 @@ dev = [
 ]
 
 [project.scripts]
-onefill = "src.cli.main:app"
+omnitrade-arb = "src.cli.arbitrage:app"
+omnitrade-watch = "src.cli.watch:app"
+omnitrade-journal = "src.cli.journal:app"
+omnitrade-quant = "src.cli.quant:app"
 
 [build-system]
 requires = ["setuptools>=68"]

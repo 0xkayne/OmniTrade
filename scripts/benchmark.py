@@ -2,9 +2,9 @@
 """Omnitrade execution pipeline benchmark.
 
 Usage:
-  uv run python scripts/benchmark.py run --mode dry-run --trials 20
-  uv run python scripts/benchmark.py run --mode live --venue binance --product spot --trials 10
-  uv run python scripts/benchmark.py analyze /share_data/wangziping/omnitrade-benchmark/2026-05-31
+  uv run --locked python scripts/benchmark.py run --mode dry-run --trials 20
+  uv run --locked python scripts/benchmark.py run --mode live --venue binance --product spot --trials 10
+  uv run --locked python scripts/benchmark.py analyze /share/$USER/outputs/omnitrade-benchmark/<date>
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime
+import getpass
 import json
 import math
 import os
@@ -20,10 +21,6 @@ import statistics
 import sys
 import uuid
 from pathlib import Path
-
-# Raw trials are large and regenerable, so they default outside the repo: the home
-# directory sits under a tight disk quota (see CLAUDE.md "Disk quota").
-_DEFAULT_OUTPUT_ROOT = Path(os.environ.get("OMNITRADE_BENCHMARK_DIR", "/share_data/wangziping/omnitrade-benchmark"))
 
 # Ensure project root is on sys.path so imports work regardless of cwd.
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -64,6 +61,16 @@ FIXED_PARAMS = {
 }
 
 
+def benchmark_output_root() -> Path:
+    """Resolve rebuildable benchmark storage for the current account at runtime."""
+    override = os.environ.get("OMNITRADE_BENCHMARK_DIR")
+    return (
+        Path(override).expanduser()
+        if override
+        else Path("/share") / getpass.getuser() / "outputs" / "omnitrade-benchmark"
+    )
+
+
 def build_intent(venue: str, product: str, split: dict[str, float]):
     """Build an Intent for a single trial."""
     from src.coordinator.intent import Intent
@@ -79,6 +86,8 @@ def build_intent(venue: str, product: str, split: dict[str, float]):
         split=split,
         max_slippage_pct=FIXED_PARAMS["max_slippage_pct"],
         execute_timeout_seconds=FIXED_PARAMS["execute_timeout"],
+        owner="tools.benchmark",
+        task_id="pipeline",
     )
 
 
@@ -179,6 +188,7 @@ def aggregate_trials(raw_dir: Path) -> dict:
 async def _run_trials(args: argparse.Namespace) -> None:
     """Run all trials for the specified mode and write raw JSON files."""
     from src.cli.bootstrap import build_orchestrator
+    from src.cli.runtime import configure_runtime
     from src.coordinator.timing import TimingCollector
 
     if args.mode == "dry-run":
@@ -195,76 +205,79 @@ async def _run_trials(args: argparse.Namespace) -> None:
 
     tc_boot = TimingCollector()
     tc_boot.mark("bootstrap")
+    configure_runtime(Path(args.config) if args.config else None)
     orch = await build_orchestrator(target_network=NetworkType(FIXED_PARAMS["network"]))
     bootstrap_ms = tc_boot.pop("bootstrap")
     print(f"  bootstrap: {bootstrap_ms:.0f}ms\n")
 
-    # 2. Warmup (3 dry-run trials, not recorded)
-    print("Warmup (3 trials, not recorded)...")
-    for _ in range(3):
-        warmup_intent = build_intent("binance", "spot", {"binance": 1.0})
-        result = await orch.submit(warmup_intent, dry_run=True)
-        if result["status"] == "REJECTED":
-            print(f"  WARNING: warmup REJECTED — {result.get('reason', 'unknown')}")
-    print("  done.\n")
+    try:
+        # 2. Warmup (3 dry-run trials, not recorded)
+        print("Warmup (3 trials, not recorded)...")
+        for _ in range(3):
+            warmup_intent = build_intent("binance", "spot", {"binance": 1.0})
+            result = await orch.submit(warmup_intent, dry_run=True)
+            if result["status"] == "REJECTED":
+                print(f"  WARNING: warmup REJECTED — {result.get('reason', 'unknown')}")
+        print("  done.\n")
 
-    # 3. Build flat trial list (condition_id, trial_index)
-    all_trials: list[tuple[str, str, str, dict[str, float], dict]] = []
-    for cond_id, venue, product, split_dict, leg_cfgs in conditions:
-        all_trials.extend((cond_id, venue, product, split_dict, leg_cfgs) for _ in range(args.trials))
-    # Randomise order to avoid temporal confounding
-    random.shuffle(all_trials)
+        # 3. Build flat trial list (condition_id, trial_index)
+        all_trials: list[tuple[str, str, str, dict[str, float], dict]] = []
+        for cond_id, venue, product, split_dict, leg_cfgs in conditions:
+            all_trials.extend((cond_id, venue, product, split_dict, leg_cfgs) for _ in range(args.trials))
+        # Randomise order to avoid temporal confounding
+        random.shuffle(all_trials)
 
-    # 4. Determine output directory
-    today = datetime.date.today().isoformat()
-    out_dir = Path(args.output_dir) if args.output_dir else _DEFAULT_OUTPUT_ROOT / today / "raw"
-    out_dir.mkdir(parents=True, exist_ok=True)
+        # 4. Determine output directory
+        today = datetime.date.today().isoformat()
+        out_dir = Path(args.output_dir).expanduser() if args.output_dir else benchmark_output_root() / today / "raw"
+        out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Track per-condition trial index for file naming
-    cond_counters: dict[str, int] = {}
-    total = len(all_trials)
-    dry_run_flag = args.mode == "dry-run"
+        # Track per-condition trial index for file naming
+        cond_counters: dict[str, int] = {}
+        total = len(all_trials)
+        dry_run_flag = args.mode == "dry-run"
 
-    print(f"Running {total} trials (mode={args.mode})...")
-    for idx, (cond_id, venue, product, split_dict, _leg_cfgs) in enumerate(all_trials):
-        intent = build_intent(venue, product, split_dict)
+        print(f"Running {total} trials (mode={args.mode})...")
+        for idx, (cond_id, venue, product, split_dict, _leg_cfgs) in enumerate(all_trials):
+            intent = build_intent(venue, product, split_dict)
 
-        tc = TimingCollector()
-        tc.mark("trial")
-        result = await orch.submit(intent, dry_run=dry_run_flag, timing=tc)
-        trial_ms = tc.pop("trial")
+            tc = TimingCollector()
+            tc.mark("trial")
+            result = await orch.submit(intent, dry_run=dry_run_flag, timing=tc)
+            trial_ms = tc.pop("trial")
 
-        cond_counters.setdefault(cond_id, 0)
-        trial_num = cond_counters[cond_id] + 1
-        cond_counters[cond_id] = trial_num
+            cond_counters.setdefault(cond_id, 0)
+            trial_num = cond_counters[cond_id] + 1
+            cond_counters[cond_id] = trial_num
 
-        trial_data = {
-            "trial_id": f"{cond_id}_{trial_num:03d}",
-            "condition": cond_id,
-            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "parameters": {
-                "venue": venue,
-                "product": product,
-                "mode": args.mode,
-                **FIXED_PARAMS,
-            },
-            "status": result["status"],
-            "trial_ms": round(trial_ms, 3),
-            "bootstrap_ms": round(bootstrap_ms, 3) if bootstrap_ms > 0 else None,
-            "timing": result.get("timing", {}),
-        }
+            trial_data = {
+                "trial_id": f"{cond_id}_{trial_num:03d}",
+                "condition": cond_id,
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "parameters": {
+                    "venue": venue,
+                    "product": product,
+                    "mode": args.mode,
+                    **FIXED_PARAMS,
+                },
+                "status": result["status"],
+                "trial_ms": round(trial_ms, 3),
+                "bootstrap_ms": round(bootstrap_ms, 3) if bootstrap_ms > 0 else None,
+                "timing": result.get("timing", {}),
+            }
 
-        fpath = out_dir / f"{cond_id}_{trial_num:03d}.json"
-        with open(fpath, "w") as f:
-            json.dump(trial_data, f, indent=2, default=str)
+            fpath = out_dir / f"{cond_id}_{trial_num:03d}.json"
+            with open(fpath, "w") as f:
+                json.dump(trial_data, f, indent=2, default=str)
 
-        status_icon = "✓" if result["status"] in ("DRY_RUN", "ALL_FILLED") else "✗"
-        print(f"  [{idx + 1}/{total}] {status_icon} {trial_data['trial_id']} → {fpath.name} ({trial_ms:.0f}ms)")
+            status_icon = "✓" if result["status"] in ("DRY_RUN", "ALL_FILLED") else "✗"
+            print(f"  [{idx + 1}/{total}] {status_icon} {trial_data['trial_id']} → {fpath.name} ({trial_ms:.0f}ms)")
 
-        # Inter-trial delay to avoid rate limiter backpressure
-        await asyncio.sleep(0.5)
+            # Inter-trial delay to avoid rate limiter backpressure
+            await asyncio.sleep(0.5)
 
-    await orch.close()
+    finally:
+        await orch.close()
     print(f"\nDone. {total} trials saved to {out_dir.resolve()}")
 
 
@@ -327,21 +340,26 @@ def main() -> None:
         help="dry-run: no orders sent; live: real testnet orders",
     )
     p_run.add_argument("--trials", type=int, default=20, help="Number of trials per condition (default: 20)")
+    p_run.add_argument(
+        "--config", default=os.environ.get("OMNITRADE_CONFIG"), help="Shared runtime profile (or OMNITRADE_CONFIG)"
+    )
     p_run.add_argument("--venue", choices=("binance", "hyperliquid"), help="Single venue filter (live mode only)")
     p_run.add_argument("--product", choices=("spot", "perp"), help="Single product filter (live mode only)")
     p_run.add_argument(
-        "--output-dir", default=None, help="Override output directory (default: $OMNITRADE_BENCHMARK_DIR/<today>/raw)"
+        "--output-dir",
+        default=None,
+        help="Output directory (default: $OMNITRADE_BENCHMARK_DIR/<today>/raw, or /share/$USER/outputs/omnitrade-benchmark/<today>/raw)",
     )
     p_run.set_defaults(func=cmd_run)
 
     # -- analyze --
     p_analyze = sub.add_parser("analyze", help="Analyze raw trial data")
-    p_analyze.add_argument(
-        "experiment_dir", help="Path to a run directory produced by 'run' (e.g. $OMNITRADE_BENCHMARK_DIR/2026-05-31)"
-    )
+    p_analyze.add_argument("experiment_dir", help="Path containing a raw/ directory produced by 'run'")
     p_analyze.set_defaults(func=cmd_analyze)
 
     args = parser.parse_args()
+    if args.command == "run" and args.trials <= 0:
+        parser.error("--trials must be positive")
     args.func(args)
 
 

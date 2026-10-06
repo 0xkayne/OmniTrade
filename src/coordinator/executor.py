@@ -90,13 +90,14 @@ class Executor:
                 raise ValueError("min_fill_ratio < 1 requires a single leg; multi-leg ratios must stay intact")
             await asyncio.wait_for(self._preflight(plan, protections), max(0.001, deadline - time.monotonic()))
         except Exception as exc:
-            await self._store.update_intent_status(plan.intent.intent_id, "REJECTED")
+            if finalize:
+                await self._store.update_intent_status(plan.intent.intent_id, "REJECTED")
             await self._store.append_event(plan.intent.intent_id, "execution_rejected", {"reason": str(exc)})
             return ExecutionResult("REJECTED", [], started, time.monotonic(), plan.intent)
 
         executions = []
         for leg in plan.legs:
-            leg_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{plan.intent.intent_id}:{leg.venue}").hex
+            leg_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{plan.intent.intent_id}:{leg.request_leg_id or leg.venue}").hex
             await self._store.create_leg(
                 leg_id=leg_id,
                 intent_id=plan.intent.intent_id,
@@ -142,6 +143,8 @@ class Executor:
         leverage_updates = []
         for leg, protection in zip(plan.legs, protections, strict=True):
             exchange = self._exchanges[leg.venue]
+            if exchange.network_type != leg.instrument.network:
+                raise ValueError(f"{leg.venue}: requested instrument network differs from adapter")
             capabilities = exchange.order_capabilities(leg.instrument)
             if not capabilities.has_client_order_id or protection.time_in_force not in capabilities.time_in_force:
                 raise ValueError(f"{leg.venue}: requested order protection is unsupported")
@@ -167,6 +170,18 @@ class Executor:
                 and not leg.position_before_qty_native
             ):
                 leverage_updates.append((exchange, leg))
+            if leg.spot_balance_before is not None:
+                from .inventory import fresh_spot_balance
+
+                total, free = await fresh_spot_balance(exchange, leg.instrument)
+                if abs(total - leg.spot_balance_before) > 1e-10:
+                    raise ValueError(f"{leg.venue}: spot balance drift before execution")
+                if leg.side == "sell" and free + 1e-12 < leg.native_qty:
+                    raise ValueError(f"{leg.venue}: insufficient free spot inventory")
+                if await exchange.fetch_open_orders(
+                    leg.instrument.venue_symbol, params=exchange.account_params(leg.instrument)
+                ):
+                    raise ValueError(f"{leg.venue}: pending spot orders prevent stable balance")
             self._quantities(leg, protection, plan.intent)
         quotes = await asyncio.gather(
             *(
@@ -225,6 +240,11 @@ class Executor:
             and leg.instrument.quote_notional(leg.native_qty, protection.limit_price) > intent.total_notional_usd + 1e-8
         ):
             raise ValueError(f"{leg.venue}: protected native order exceeds total_notional_usd cap")
+        if (
+            leg.notional_cap_usd is not None
+            and leg.instrument.quote_notional(leg.native_qty, protection.limit_price) > leg.notional_cap_usd + 1e-8
+        ):
+            raise ValueError(f"{leg.venue}: protected order exceeds requested USD budget")
         return quantities
 
     async def _execute_leg(
@@ -284,7 +304,7 @@ class Executor:
                     manager.client_order_id(lex.leg_id, "original", index),
                     lex.leg.instrument.market_type,
                     protection.time_in_force,
-                    is_reduce_only=lex.leg.position_effect == "close",
+                    is_reduce_only=lex.leg.position_effect == "close" and lex.leg.instrument.market_type == "perp",
                     expires_at=min(quote.fetched_at, quote.exchange_at or quote.fetched_at)
                     + intent.max_quote_age_ms / 1000,
                     quantity_unit=lex.leg.instrument.quantity_unit,
@@ -312,6 +332,14 @@ class Executor:
                     raise ValueError("actual fee cannot be valued in USD")
                 if get_leg_fill_qty(snapshot, lex.leg.instrument) < qty - 1e-12:
                     break
+            if lex.leg.spot_balance_before is not None and lex.status != "UNKNOWN":
+                from .inventory import fresh_spot_balance, spot_balance_delta
+
+                total, _ = await fresh_spot_balance(self._exchanges[lex.leg.venue], lex.leg.instrument)
+                if not lex.has_complete_fees:
+                    raise ValueError("spot inventory fee facts are incomplete")
+                if abs(total - lex.leg.spot_balance_before - spot_balance_delta(lex)) > 1e-10:
+                    raise ValueError("spot balance drift after execution")
             if lex.status != "UNKNOWN":
                 if lex.filled_qty_native >= lex.leg.native_qty * intent.min_fill_ratio - 1e-12:
                     lex.status = "FILLED"

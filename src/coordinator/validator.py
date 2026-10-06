@@ -151,7 +151,7 @@ class Validator:
             except Exception as exc:
                 failures.append((venue, f"position/account validation failed: {exc}"))
             return failures
-        if leg.position_effect == "close" or inst.is_inverse:
+        if (leg.position_effect == "close" and inst.market_type == "perp") or inst.is_inverse:
             failures.append((venue, "contract execution requires position/account validation"))
             return failures
 
