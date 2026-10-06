@@ -1,5 +1,5 @@
 ---
-name: onefill-arch-audit
+name: omnitrade-arch-audit
 description: |
   核对 Omnitrade 项目的架构图与 design/ 下的设计文档是否仍与源码对账时使用。
   每次功能开发完成之后、提交之前跑一次——尤其是改动碰了某个模块的组件、职责边界、
@@ -10,7 +10,7 @@ metadata:
   status: current
   authority: normative
   owner: project maintainers
-  updated: 2026-09-30
+  updated: 2026-10-06
   applies_to: docs/developer-guide/design/ 下全部设计文档与其中的架构图，在每次功能开发完成之后
 ---
 
@@ -98,9 +98,9 @@ grep -l 'src/coordinator' docs/developer-guide/design/*.md
 
 ## 什么不在这个 skill 的范围里
 
-- **文档的数字、元数据、死链** —— `onefill-docs-audit`
-- **目录结构与依赖边** —— `onefill-dirstruct-audit`
-- **符号命名** —— `onefill-naming-audit`
+- **文档的数字、元数据、死链** —— `omnitrade-docs-audit`
+- **目录结构与依赖边** —— `omnitrade-dirstruct-audit`
+- **符号命名** —— `omnitrade-naming-audit`
 
 分工重叠会让两处都以为对方在管。只核对本文件列出的这几类。
 

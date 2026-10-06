@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Validate every SKILL.md under docs/developer-guide/harness/.
+"""Validate canonical Harness skills and their project discovery links.
 
-Why this exists: a skill's frontmatter schema is **closed** — `name`,
+Project skills use a closed frontmatter schema — `name`,
 `description`, `license`, `allowed-tools`, `metadata`, `compatibility`, and
-nothing else. One extra top-level key and the skill silently fails to load.
-That failure mode is invisible: the file looks fine, the body is fine, and the
-loader just skips it.
+nothing else. This gate rejects extra top-level keys and checks discovery
+links separately; client acceptance verifies actual loading and invocation.
 
 The five doc-metadata fields (`status` / `authority` / `owner` / `updated` /
 `applies_to`) therefore go under `metadata:`, whose contents are not validated.
@@ -13,16 +12,18 @@ The five doc-metadata fields (`status` / `authority` / `owner` / `updated` /
 document this; this script is the executable form of that rule.
 
 Usage:
-    python3 scripts/validate_skills.py            # all skills under harness/
-    python3 scripts/validate_skills.py <dir>...   # specific skill directories
+    python3 scripts/validate_skills.py            # canonical schemas + discovery links
+    python3 scripts/validate_skills.py <dir>...   # standalone schema validation
 
 Exit code is 0 when every skill validates, 1 otherwise.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 try:
@@ -45,32 +46,39 @@ SKILL_GLOBS = (
     "docs/developer-guide/harness/*/SKILL.md",
     "docs/developer-guide/harness/skills/*/SKILL.md",
 )
+DISCOVERY_DIRS = (".agents/skills", ".claude/skills")
 
 
-def validate(skill_dir: Path) -> list[str]:
-    """Return a list of problems; empty means the skill is valid."""
+def _read_frontmatter(skill_dir: Path) -> tuple[dict | None, list[str]]:
+    """Read malformed manifests as diagnostics, including during inventory discovery."""
     skill_md = skill_dir / "SKILL.md"
-    if not skill_md.is_file():
-        return [f"{skill_md}: not found"]
-
-    content = skill_md.read_text(encoding="utf-8")
+    try:
+        content = skill_md.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        return None, [f"{skill_md}: cannot read manifest: {exc}"]
     if not content.startswith("---"):
-        return [f"{skill_md}: no YAML frontmatter found"]
+        return None, [f"{skill_md}: no YAML frontmatter found"]
 
     match = re.match(r"^---\n(.*?)\n---", content, re.DOTALL)
     if not match:
-        return [f"{skill_md}: invalid frontmatter format"]
+        return None, [f"{skill_md}: invalid frontmatter format"]
 
-    frontmatter = yaml.safe_load(match.group(1))
+    try:
+        frontmatter = yaml.safe_load(match.group(1))
+    except yaml.YAMLError as exc:
+        return None, [f"{skill_md}: invalid YAML: {exc}"]
     if not isinstance(frontmatter, dict):
-        return [f"{skill_md}: frontmatter must be a YAML mapping"]
+        return None, [f"{skill_md}: frontmatter must be a YAML mapping"]
+    return frontmatter, []
 
+
+def _validate_frontmatter(skill_dir: Path, frontmatter: dict) -> list[str]:
     problems: list[str] = []
 
     unexpected = set(frontmatter) - ALLOWED_PROPERTIES
     if unexpected:
         problems.append(
-            f"Unexpected key(s) in SKILL.md frontmatter: {', '.join(sorted(unexpected))}. "
+            f"Unexpected key(s) in SKILL.md frontmatter: {', '.join(sorted(map(str, unexpected)))}. "
             f"Allowed properties are: {', '.join(sorted(ALLOWED_PROPERTIES))}"
         )
 
@@ -79,16 +87,16 @@ def validate(skill_dir: Path) -> list[str]:
         problems.append(f"Missing required key(s): {', '.join(sorted(missing))}")
 
     name = frontmatter.get("name")
-    if name is not None:
+    if "name" in frontmatter:
         if not isinstance(name, str):
             problems.append("'name' must be a string")
-        elif not NAME_RE.match(name) or name.startswith("-") or name.endswith("-") or "--" in name:
+        elif not NAME_RE.fullmatch(name) or name.startswith("-") or name.endswith("-") or "--" in name:
             problems.append(f"'name' must be kebab-case: {name!r}")
         elif len(name) > MAX_NAME_LEN:
             problems.append(f"'name' exceeds {MAX_NAME_LEN} characters")
 
     description = frontmatter.get("description")
-    if description is not None:
+    if "description" in frontmatter:
         if not isinstance(description, str):
             problems.append("'description' must be a string")
         elif "<" in description or ">" in description:
@@ -108,14 +116,75 @@ def validate(skill_dir: Path) -> list[str]:
     if isinstance(name, str) and name != skill_dir.name:
         problems.append(f"'name' is {name!r} but the directory is {skill_dir.name!r}")
 
-    return [f"{skill_md.name}: {p}" if len(problems) > 1 else p for p in problems] or []
+    return problems
 
 
-def main(argv: list[str]) -> int:
+def validate(skill_dir: Path) -> list[str]:
+    """Validate one skill's schema without requiring repository discovery links."""
+    frontmatter, problems = _read_frontmatter(skill_dir)
+    return problems if frontmatter is None else _validate_frontmatter(skill_dir, frontmatter)
+
+
+def _managed_target(path: Path, root: Path) -> bool:
+    """Identify canonical-layout targets, including removed or renamed skill paths."""
+    try:
+        parts = path.relative_to(root / "docs/developer-guide/harness").parts
+    except ValueError:
+        return False
+    if not parts or parts[0] in {"meta-skills", "drift-ledger"}:
+        return False
+    return len(parts) >= 2 if parts[0] == "skills" else True
+
+
+def validate_discovery(root: Path, inventory: dict[str, Path]) -> list[str]:
+    """Check both tool entry points against the discovered canonical inventory."""
+    problems = []
+    for relative_dir in DISCOVERY_DIRS:
+        directory = root / relative_dir
+        for name, canonical in inventory.items():
+            link = directory / name
+            expected = f"expected canonical directory {canonical}"
+            if not link.is_symlink():
+                problem = (
+                    "must be a relative symlink, not a file or directory copy" if link.exists() else "missing symlink"
+                )
+                problems.append(f"{link}: {problem}; {expected}")
+                continue
+            target = link.readlink()
+            if target.is_absolute():
+                problems.append(f"{link}: absolute symlink target is not allowed: {target}; {expected}")
+                continue
+            try:
+                resolved = link.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                problems.append(f"{link}: dangling or unresolvable symlink: {exc}; {expected}")
+                continue
+            lexical = Path(os.path.abspath(link.parent / target))
+            if lexical != canonical.absolute() or resolved != canonical.resolve():
+                problems.append(f"{link}: wrong target or indirect link {target}; {expected}")
+
+        if not directory.is_dir():
+            continue
+        for entry in sorted(directory.iterdir()):
+            if entry.name in inventory:
+                continue
+            managed = entry.name.startswith("omnitrade-")
+            if entry.is_symlink():
+                target = entry.readlink()
+                lexical = Path(os.path.abspath(entry.parent / target))
+                managed |= _managed_target(lexical, root)
+                with suppress(OSError, RuntimeError):
+                    managed |= _managed_target(entry.resolve(), root)
+            if managed:
+                problems.append(f"{entry}: stale or orphan project skill entry; no matching canonical skill")
+    return problems
+
+
+def main(argv: list[str], *, root: Path | None = None) -> int:
+    root = (root or Path(__file__).resolve().parent.parent).resolve()
     if len(argv) > 1:
         targets = [Path(a) for a in argv[1:]]
     else:
-        root = Path(__file__).resolve().parent.parent
         targets = sorted({p.parent for g in SKILL_GLOBS for p in root.glob(g)})
 
     if not targets:
@@ -123,8 +192,17 @@ def main(argv: list[str]) -> int:
         return 1
 
     failures = 0
+    inventory = {}
     for skill_dir in targets:
-        problems = validate(skill_dir)
+        frontmatter, problems = _read_frontmatter(skill_dir)
+        if frontmatter is not None:
+            problems.extend(_validate_frontmatter(skill_dir, frontmatter))
+            name = frontmatter.get("name")
+            if len(argv) == 1 and isinstance(name, str) and NAME_RE.fullmatch(name):
+                if name in inventory:
+                    problems.append(f"Duplicate skill name {name!r}: {inventory[name]} and {skill_dir}")
+                else:
+                    inventory[name] = skill_dir
         if problems:
             failures += 1
             print(f"✗ {skill_dir.name}")
@@ -133,9 +211,15 @@ def main(argv: list[str]) -> int:
         else:
             print(f"✓ {skill_dir.name}")
 
+    discovery_problems = validate_discovery(root, inventory) if len(argv) == 1 else []
+    for problem in discovery_problems:
+        print(f"✗ {problem}")
+
     print()
-    if failures:
-        print(f"✗ {failures}/{len(targets)} skill(s) failed validation")
+    if failures or discovery_problems:
+        print(
+            f"✗ {failures}/{len(targets)} skill(s) failed schema validation; {len(discovery_problems)} discovery error(s)"
+        )
         return 1
     print(f"✓ 全部通过：{len(targets)} 个 skill")
     return 0

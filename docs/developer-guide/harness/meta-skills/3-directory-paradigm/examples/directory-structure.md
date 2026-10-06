@@ -69,7 +69,7 @@ applies_to: src/ 全部分包与模块；tests/ 的目录对应关系
 依赖方向自下而上。**同一层的包之间不得互相导入，除非本表显式允许。**
 
 ```text
-L4  cli/              onefill 命令行入口
+L4  cli/              Omnitrade 命令行入口
         │
 L3  strategy/         策略层：决定「要不要做、做多少」
         │

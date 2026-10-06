@@ -6,7 +6,7 @@ severity: medium
 status: 已自动化
 trigger: 当一份规范正文（docs-paradigm.md）与它所依据的范式（harness/meta-skills/）互相矛盾时
 tags: [规范冲突, 图表, 生成物]
-found_by: 核对型 / onefill-arch-audit（人工触发）
+found_by: 核对型 / omnitrade-arch-audit（人工触发）
 applies_to: docs/docs-paradigm.md §2 与 harness/meta-skills/1-architecture-analysis/architecture-analysis.md §6
 revalidate: ./scripts/verify.sh diagrams
 last_verified: 2026-09-11
@@ -71,7 +71,7 @@ ls docs/assets/*.dot docs/assets/*.svg | wc -l   # 两者必须成对，数量�
   `docs/` 下只允许 `assets/` 作为静态资源位置。
 
 **自动化建议。** `--check` 已接进 `verify.sh`。它验证的是「`.svg` 是 `.dot` 渲染出来的那一个」，
-**不验证「`.dot` 描述的还是代码里那个系统」** —— 后者只能靠 `onefill-arch-audit` 的双向对账。
+**不验证「`.dot` 描述的还是代码里那个系统」** —— 后者只能靠 `omnitrade-arch-audit` 的双向对账。
 两者不可互相替代。
 
 ## 关联条目

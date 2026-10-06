@@ -1,5 +1,5 @@
 ---
-name: onefill-implement
+name: omnitrade-implement
 description: |
   在 Omnitrade 项目中写或改 src/、tests/ 下的代码时使用。开工前先读
   docs/developer-guide/standards/ 的三份规范（目录结构 / 编码 / 命名），确保新代码落在正确的层、
@@ -10,7 +10,7 @@ metadata:
   status: current
   authority: normative
   owner: project maintainers
-  updated: 2026-09-30
+  updated: 2026-10-06
   applies_to: src/ 与 tests/ 下由 AI 编写的代码
 ---
 
@@ -28,7 +28,9 @@ metadata:
 | 这个名字撞不撞 | `naming-conventions.md` §3，或直接靠测试兜底 |
 | 这行写法有没有原则问题 | `code-standards.md` 的四条 |
 
-（`CLAUDE.md` 的 Critical invariants 清单始终在上下文里，不在这里重复。）
+开工前还要读取 `docs/developer-guide/design/sys-architecture.md` §6 的关键不变量。
+涉及执行路径时，继续读取同目录的 `base-execution-reliability.md` 和 `base-state-machine.md`；
+这些文档直接定义先落盘后发送、补偿和阻断规则，不依赖某个工具自动加载入口文件。
 
 ## 四条编码原则，写成「动手前会撞上的样子」
 
@@ -81,11 +83,11 @@ metadata:
 
 ```bash
 ./scripts/verify.sh lint format arch   # 写完一段就值得跑，几秒钟
-./scripts/verify.sh                    # 全部五个阶段，提交前跑
+./scripts/verify.sh                    # 全部七个阶段，提交前跑
 ```
 
-这个脚本封装了两件容易出错的事：一是家目录磁盘配额已满，所有缓存必须重定向到
-`/share_data/wangziping/`，否则 `uv` / `pytest` / `ruff` 直接 `EDQUOT` 失败；
+这个脚本封装了两件容易出错的事：一是缓存和生成物应放在运行用户的共享工作区
+`/share/$USER/`，避免在源码所在 NFS 家目录积累高频写入；
 二是 `mkdocs build --strict` 需要 `--group docs`。手工拼这两条命令每次都可能拼错。
 
 `arch` 阶段就是 `tests/test_architecture.py`，它在每次 `pytest` 时都会跑，

@@ -1,7 +1,7 @@
 ---
-name: onefill-naming-audit
+name: omnitrade-naming-audit
 description: |
-  核对 Omnitrade 项目的命名规范登记表是否与源码仍然一致时使用。每次功能开发完成之后、
+  核对 Omnitrade 项目的产品、功能、工具命名，以及命名规范登记表是否与源码仍然一致时使用。每次功能开发完成之后、
   提交之前跑一次——尤其是新增了公开类、类型别名、模块级函数、角色后缀或策略之后。
   它逐条检查命名规范的登记表（全局唯一性、模块词根、保留后缀、无宾语函数、易混名、有意例外），
   产出偏差条目草案。用户说「名字还符合规范吗」「核对命名」「登记表要更新吗」时也用它。
@@ -10,8 +10,8 @@ metadata:
   status: current
   authority: normative
   owner: project maintainers
-  updated: 2026-09-30
-  applies_to: src/ 下全部公开符号，在每次功能开发完成之后
+  updated: 2026-10-06
+  applies_to: 全项目的产品、功能和工具命名，以及 src/ 下全部公开符号
 ---
 
 # 核对命名规范与源码是否一致
@@ -34,6 +34,7 @@ metadata:
 
 | 读什么 | 为什么 |
 |---|---|
+| `naming-conventions.md` §1 产品、功能与项目工具 | 区分产品级名称、oneFill 功能名和兼容标识 |
 | `naming-conventions.md` §5 模块词根表 | 新增符号是否含有本模块词根 |
 | `naming-conventions.md` §6 保留后缀表 | 是否出现未登记的后缀 |
 | `naming-conventions.md` §4 正式术语表右列 | 是否出现禁用同义词 |
@@ -45,7 +46,11 @@ metadata:
 
 ## 核对流程
 
-### 第一步：圈出本次新增或改名的公开符号
+### 第一步：圈出本次新增或改名的名称
+
+项目级改名还要检查包元数据、CLI、Harness 目录、`.agents/skills/` 与 `.claude/skills/`
+两套发现链接、文档导航及图表源码；
+按 §1 判断每处用途，不能全局替换功能名、持久化标识或外部仓库名。
 
 ```bash
 # 改了哪些文件
@@ -59,6 +64,7 @@ git diff -U0 -- 'src/**/*.py' | grep -E '^\+(class |def |[A-Z_]+ = )'
 
 | 核对对象 | 判定依据 |
 |---|---|
+| 产品与功能边界 | §1；项目工具前缀及其目录、skill name、发现链接、导航和图表是否同步 |
 | 全局唯一性 | `naming-conventions.md` §3 的命令；或直接靠 `test_public_symbol_names_are_unique` 兜底 |
 | 术语唯一性 | 是否出现正式术语表右列的禁用同义词 |
 | 模块词根 | 新增公开符号是否含有本模块词根，或已登记为例外 |
@@ -73,6 +79,8 @@ git diff -U0 -- 'src/**/*.py' | grep -E '^\+(class |def |[A-Z_]+ = )'
 
 全局唯一性那条有机器兜底（`tests/test_architecture.py::test_public_symbol_names_are_unique`），
 跑 `./scripts/verify.sh arch` 即可，不必手查。
+技能名称、正文目录与两套发现链接的一致性由 `./scripts/verify.sh skills` 检查；
+自然语言任务是否选中合适的 skill 仍需观察实际会话，静态检查不能证明每次都会触发。
 
 ### 第三步：写下应波及的断言，再核对
 
@@ -86,9 +94,9 @@ git diff -U0 -- 'src/**/*.py' | grep -E '^\+(class |def |[A-Z_]+ = )'
 
 ## 什么不在这个 skill 的范围里
 
-- **行数、测试数等文档数字**，以及 `docs/` 与代码的总体一致性 —— `onefill-docs-audit`
-- **目录结构与依赖边**是否仍符合规范 —— `onefill-dirstruct-audit`
-- **架构图与设计文档的双向对账** —— `onefill-arch-audit`
+- **行数、测试数等文档数字**，以及 `docs/` 与代码的总体一致性 —— `omnitrade-docs-audit`
+- **目录结构与依赖边**是否仍符合规范 —— `omnitrade-dirstruct-audit`
+- **架构图与设计文档的双向对账** —— `omnitrade-arch-audit`
 
 分工重叠会让两处都以为对方在管。只核对本文件列出的这几类。
 

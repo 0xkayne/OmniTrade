@@ -1,24 +1,24 @@
 ---
-name: onefill-skill-evolve
+name: omnitrade-skill-evolve
 description: |
-  为 Omnitrade 项目的三个开发流程 skill（onefill-plan / onefill-implement /
-  onefill-docs-sync）做自进化回流时使用。每次走完其中一个流程之后加载它，把运行中发现的
+  为 Omnitrade 项目的三个开发流程 skill（omnitrade-plan / omnitrade-implement /
+  omnitrade-docs-sync）做自进化回流时使用。每次走完其中一个流程之后加载它，把运行中发现的
   「skill 描述与实际不符之处」回流成漂移条目。用户说「这个 skill 该更新了」
   「skill 里写的和实际不一样」「流程跑起来不顺手」时也用它。
-  Use after running onefill-plan, onefill-implement or onefill-docs-sync.
+  Use after running omnitrade-plan, omnitrade-implement or omnitrade-docs-sync.
 metadata:
   status: current
   authority: normative
   owner: project maintainers
-  updated: 2026-09-30
-  applies_to: onefill-plan / onefill-implement / onefill-docs-sync 三个流程 skill 的自我优化
+  updated: 2026-10-06
+  applies_to: omnitrade-plan / omnitrade-implement / omnitrade-docs-sync 三个流程 skill 的自我优化
 ---
 
 # 三个流程 skill 的自进化回流
 
 ## 这个 skill 存在的理由
 
-`onefill-plan`、`onefill-implement`、`onefill-docs-sync` 描述的是**流程**——
+`omnitrade-plan`、`omnitrade-implement`、`omnitrade-docs-sync` 描述的是**流程**——
 「面对一次改动，先做什么、读什么、产出什么」。流程的失效方式是**静默失真**：
 它写的路径、命令、章节号在代码库演进后会指错地方，但流程照跑，产出照出，
 **只是依据已经不对了**。
@@ -36,9 +36,9 @@ metadata:
 
 | 流程 skill | 挂钩位置 |
 |---|---|
-| `onefill-plan` | `## 方案交付之后` |
-| `onefill-implement` | `## 收尾：跑门禁，不要靠回忆` |
-| `onefill-docs-sync` | `## 第四步：改完跑门禁` |
+| `omnitrade-plan` | `## 方案交付之后` |
+| `omnitrade-implement` | `## 收尾：跑门禁，不要靠回忆` |
+| `omnitrade-docs-sync` | `## 第四步：改完跑门禁` |
 
 ## 捕获点：运行中留意这四类信号
 

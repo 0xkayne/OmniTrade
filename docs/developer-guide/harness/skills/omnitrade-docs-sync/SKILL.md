@@ -1,5 +1,5 @@
 ---
-name: onefill-docs-sync
+name: omnitrade-docs-sync
 description: |
   在 Omnitrade 项目中改完代码后同步文档时使用。用户说「更新一下文档」
   「文档同步一下」「文档是不是过期了」，或者一次改动碰了 src/ 的结构、公开符号、CLI 命令、
@@ -10,7 +10,7 @@ metadata:
   status: current
   authority: normative
   owner: project maintainers
-  updated: 2026-09-30
+  updated: 2026-10-06
   applies_to: docs/ 下所有页面，在 src/ 发生改动之后
 ---
 
@@ -69,13 +69,17 @@ grep -l 'src/persistence' docs/developer-guide/design/*.md
 一份文档里同时存在两个都像正确答案的说法，比没有文档更糟。
 
 删除或重命名页面后，必须同步四处：`mkdocs.yml` 的 nav、`developer-guide/index.md` 的表格、
-所有指向它的相对链接、以及 `CLAUDE.md` 里的入口指针。
+所有指向它的相对链接、以及根目录 `AGENTS.md` 和 `CLAUDE.md` 各自的入口指针。
+这两个文件是独立维护的工具入口；分别核对它们指向的中立文档，不使一个入口引用或加载另一个。
 
 ## 第四步：改完跑门禁
 
 ```bash
 ./scripts/verify.sh docs
 ```
+
+本次改动涉及 skill 正文或发现链接时，还要运行 `./scripts/verify.sh skills`，
+同时核对 `.agents/skills/` 与 `.claude/skills/` 指向同一份文档正文。
 
 `mkdocs build --strict` 会抓住孤儿页和死链——这恰好是改名和删除最容易破坏的两样东西。
 它抓不住的是**内容层面的过期**（断言还在，只是不再成立），那部分只能靠上面三步。

@@ -141,18 +141,18 @@ nav:
       - Harness:
           - developer-guide/harness/index.md
           - Skills:
-              - onefill-plan: developer-guide/harness/skills/onefill-plan/SKILL.md
-              - onefill-implement: developer-guide/harness/skills/onefill-implement/SKILL.md
-              - onefill-docs-sync: developer-guide/harness/skills/onefill-docs-sync/SKILL.md
+              - omnitrade-plan: developer-guide/harness/skills/omnitrade-plan/SKILL.md
+              - omnitrade-implement: developer-guide/harness/skills/omnitrade-implement/SKILL.md
+              - omnitrade-docs-sync: developer-guide/harness/skills/omnitrade-docs-sync/SKILL.md
           - Companion Skills:
               - Drift Ledger Protocol: developer-guide/harness/drift-ledger/PROTOCOL.md
               - Drift Ledger Index: developer-guide/harness/drift-ledger/INDEX.md
               - DRIFT-0001: developer-guide/harness/drift-ledger/DRIFT-0001.md
-              - onefill-docs-audit: developer-guide/harness/onefill-docs-audit/SKILL.md
-              - onefill-naming-audit: developer-guide/harness/onefill-naming-audit/SKILL.md
-              - onefill-dirstruct-audit: developer-guide/harness/onefill-dirstruct-audit/SKILL.md
-              - onefill-arch-audit: developer-guide/harness/onefill-arch-audit/SKILL.md
-              - onefill-skill-evolve: developer-guide/harness/onefill-skill-evolve/SKILL.md
+              - omnitrade-docs-audit: developer-guide/harness/omnitrade-docs-audit/SKILL.md
+              - omnitrade-naming-audit: developer-guide/harness/omnitrade-naming-audit/SKILL.md
+              - omnitrade-dirstruct-audit: developer-guide/harness/omnitrade-dirstruct-audit/SKILL.md
+              - omnitrade-arch-audit: developer-guide/harness/omnitrade-arch-audit/SKILL.md
+              - omnitrade-skill-evolve: developer-guide/harness/omnitrade-skill-evolve/SKILL.md
       - Reference:
           - Current Status: developer-guide/reference/current-status.md
           - API Reference:

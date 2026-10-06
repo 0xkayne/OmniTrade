@@ -2,7 +2,7 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-09-11
+updated: 2026-10-06
 applies_to: harness/drift-ledger/ 下全部条目的索引；由各伴生 skill 在核对后更新
 ---
 
@@ -30,11 +30,11 @@ applies_to: harness/drift-ledger/ 下全部条目的索引；由各伴生 skill 
 
 | 来源 skill | 条目数 |
 |---|---|
-| `onefill-docs-audit` | 0 |
-| `onefill-naming-audit` | 0 |
-| `onefill-dirstruct-audit` | 0 |
-| `onefill-arch-audit` | 1 |
-| `onefill-skill-evolve` | 0 |
+| `omnitrade-docs-audit` | 0 |
+| `omnitrade-naming-audit` | 0 |
+| `omnitrade-dirstruct-audit` | 0 |
+| `omnitrade-arch-audit` | 1 |
+| `omnitrade-skill-evolve` | 0 |
 
 ## 泛化标签索引
 

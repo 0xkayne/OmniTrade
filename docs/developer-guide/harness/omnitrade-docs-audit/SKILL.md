@@ -1,5 +1,5 @@
 ---
-name: onefill-docs-audit
+name: omnitrade-docs-audit
 description: |
   核对 Omnitrade 项目的 docs/ 是否与代码仍然一致时使用。每次功能开发完成之后、
   提交之前跑一次——尤其是改动碰了 src/ 的结构、公开符号、CLI 命令、配置键或数据库表之后。
@@ -10,7 +10,7 @@ metadata:
   status: current
   authority: normative
   owner: project maintainers
-  updated: 2026-09-30
+  updated: 2026-10-06
   applies_to: docs/ 下全部页面，在每次 src/ 功能开发完成之后
 ---
 
@@ -68,9 +68,11 @@ grep -l 'src/' docs/developer-guide/standards/*.md
 |---|---|---|
 | 指向源码位置 | 路径/符号是否仍存在 | 「`QuoteFetcher` 在 `market/quote_fetcher.py`」 |
 | 指向可执行命令 | 命令是否真能跑通 | 「`pytest --collect-only -q` 复核测试数」 |
-| 指向可解析路径 | 文件是否存在 | `design/*.md`、`CLAUDE.md` 里的入口指针 |
+| 指向可解析路径 | 文件是否存在 | `design/*.md`、根目录 `AGENTS.md` 和 `CLAUDE.md` 各自的入口指针 |
 
 跑一遍 `./scripts/verify.sh docs` 覆盖其中的机械部分（死链、孤儿页、导航）。
+涉及技能发现时，再运行 `./scripts/verify.sh skills`。两个工具入口是被核对的独立文件，
+其规则引用应直接指向中立设计和规范文档，不把另一个入口当作行为约束来源。
 
 **核对结果有三种，不是两种**：吻合 / 不符 / **无法核对**。定位不到的断言单列出来，
 **不上报为偏差**——无法核对和与实现不符是两件事，混在一起会让偏差清单被噪音淹没。
@@ -116,7 +118,7 @@ grep -l 'src/' docs/developer-guide/standards/*.md
 | 目录树 | `standards/directory-structure.md` §4 | 新增/移动模块后不同步更新 |
 | 符号清单与「现有」列 | `standards/naming-conventions.md` §5、§6 | 新增类/后缀后没有回填 |
 | CLI 命令列表 | `reference/current-status.md` | 加一个 Typer 命令就过期 |
-| 跨文件指针 | `CLAUDE.md`、`developer-guide/index.md` | **纯文本路径，mkdocs 看不见**，改名后不会报错 |
+| 跨文件指针 | 根目录 `AGENTS.md`、`CLAUDE.md` 和 `developer-guide/index.md` | **纯文本路径，mkdocs 看不见**，改名后不会报错 |
 | 同一事实的多个副本 | 例如状态机出现在三处 | 改一处漏两处，两个都像正确答案 |
 
 **数字不要手写。** 测试数、行数这类东西的正确做法是让文档指向命令而不是抄结果——
@@ -128,9 +130,9 @@ grep -l 'src/' docs/developer-guide/standards/*.md
 - **跨层依赖边、循环导入、`persistence/` 叶子性、公开符号唯一性、凭据外泄**——
   这些由 `tests/test_architecture.py` 在每次 `pytest` 时断言，不需要人工核对。
   `harness/index.md` §5 列出了机器保证与判断覆盖的分界。
-- **命名是否规范**——那是 `onefill-naming-audit` 的范围。
-- **目录结构是否符合规范**——那是 `onefill-dirstruct-audit` 的范围。
-- **架构图与设计文档是否与源码对账**——那是 `onefill-arch-audit` 的范围。
+- **命名是否规范**——那是 `omnitrade-naming-audit` 的范围。
+- **目录结构是否符合规范**——那是 `omnitrade-dirstruct-audit` 的范围。
+- **架构图与设计文档是否与源码对账**——那是 `omnitrade-arch-audit` 的范围。
 
 分工重叠会让两处都以为对方在管。只核对本文列出的这几类断言。
 

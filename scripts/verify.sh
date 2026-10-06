@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 提交前的验证门禁。这是 `docs/docs-paradigm.md` §9 和 `CLAUDE.md`「Disk quota」两节
+# 提交前的验证门禁。这是 `docs/docs-paradigm.md` §9 和 `scripts/README.md`「存储约定」两节
 # 的手工步骤的可执行形式 —— 那些步骤以前只以散文存在，每次都要重新拼一遍环境变量。
 #
 # 用法：
@@ -11,12 +11,13 @@
 
 set -euo pipefail
 
-# 所有生成物都指向 /share_data/wangziping/：家目录配额已满，字节码缓存或 ruff 缓存
-# 写进去会直接 EDQUOT（CLAUDE.md「Disk quota」）。仓库内的 .pytest_cache / .ruff_cache
-# 已是符号链接，这里补上剩下的两个。
-export PYTHONPYCACHEPREFIX=/share_data/wangziping/pycache
-export RUFF_CACHE_DIR=/share_data/wangziping/ruff-cache
+# Rebuildable state belongs on the caller's shared scratch volume.
+export UV_CACHE_DIR="${UV_CACHE_DIR:-/share/$USER/uv-cache}"
+export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-/share/$USER/tmp/omnitrade-pycache}"
+export RUFF_CACHE_DIR="${RUFF_CACHE_DIR:-/share/$USER/tmp/omnitrade-ruff-cache}"
+export TMPDIR="${TMPDIR:-/share/$USER/tmp}"
 export UV_LINK_MODE=copy
+mkdir -p "$TMPDIR" "$PYTHONPYCACHEPREFIX" "$RUFF_CACHE_DIR"
 
 cd "$(dirname "$0")/.."
 
@@ -30,15 +31,15 @@ for stage in "${STAGES[@]}"; do
   echo
   echo "── $stage ──────────────────────────────────────────────"
   case "$stage" in
-    lint) uv run --locked ruff check . ;;
-    format) uv run --locked ruff format --check . ;;
-    arch) uv run --locked pytest tests/test_architecture.py -q ;;
-    skills) uv run --locked python scripts/validate_skills.py ;;
+    lint) uv run --locked --extra dev --group docs ruff check . ;;
+    format) uv run --locked --extra dev --group docs ruff format --check . ;;
+    arch) uv run --locked --extra dev --group docs pytest tests/test_architecture.py -q ;;
+    skills) uv run --locked --extra dev --group docs python scripts/validate_skills.py ;;
     diagrams) ./scripts/render_diagrams.sh --check ;;
-    test) uv run --locked pytest -m "not network" -q ;;
+    test) uv run --locked --extra dev --group docs pytest -m "not network" -q ;;
     docs)
-      uv run --locked --group docs mkdocs build --strict \
-        --site-dir /share_data/wangziping/tmp/omnitrade-mkdocs-site
+      uv run --locked --extra dev --group docs mkdocs build --strict \
+        --site-dir "$TMPDIR/omnitrade-mkdocs-site"
       ;;
     *)
       echo "未知阶段：$stage（可选：${STAGES[*]}）" >&2

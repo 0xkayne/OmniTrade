@@ -1,5 +1,5 @@
 ---
-name: onefill-dirstruct-audit
+name: omnitrade-dirstruct-audit
 description: |
   核对 Omnitrade 项目的目录结构规范是否与源码实际结构仍然一致时使用。每次功能
   开发完成之后、提交之前跑一次——尤其是新增了模块、移动了文件、引入或取消了一条跨包依赖之后。
@@ -10,7 +10,7 @@ metadata:
   status: current
   authority: normative
   owner: project maintainers
-  updated: 2026-09-30
+  updated: 2026-10-06
   applies_to: src/ 下全部包与模块、tests/ 的目录对应关系，在每次功能开发完成之后
 ---
 
@@ -99,9 +99,9 @@ git diff -U0 -- 'src/**/*.py' | grep -E '^\+.*(from|import) src\.'
 
 ## 什么不在这个 skill 的范围里
 
-- **符号命名**是否符合命名规范 —— `onefill-naming-audit`
-- **`docs/` 的整体一致性**与文档数字 —— `onefill-docs-audit`
-- **架构图与设计文档的双向对账** —— `onefill-arch-audit`
+- **符号命名**是否符合命名规范 —— `omnitrade-naming-audit`
+- **`docs/` 的整体一致性**与文档数字 —— `omnitrade-docs-audit`
+- **架构图与设计文档的双向对账** —— `omnitrade-arch-audit`
 
 分工重叠会让两处都以为对方在管。只核对本文件列出的这几类。
 

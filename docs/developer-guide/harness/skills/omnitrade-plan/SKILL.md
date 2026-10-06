@@ -1,5 +1,5 @@
 ---
-name: onefill-plan
+name: omnitrade-plan
 description: |
   为 Omnitrade 项目设计改动方案时使用。凡是要新增或修改 src/ 下的模块、新增交易所、
   新增策略、改动协调流程或数据库表结构，或用户说「这个功能该怎么加」「新模块放哪里」
@@ -11,7 +11,7 @@ metadata:
   status: current
   authority: normative
   owner: project maintainers
-  updated: 2026-09-30
+  updated: 2026-10-06
   applies_to: AI 参与的 src/ 改动的设计阶段
 ---
 
@@ -53,8 +53,8 @@ grep -l 'src/coordinator' docs/developer-guide/design/*.md
 `docs/developer-guide/index.md` 的「按任务阅读」表给了常见任务的阅读顺序。
 
 **读设计，不只是读接口。** 设计文档记录的是「为什么这样分层」「为什么这个状态不允许自动恢复」；
-这些理由决定你的方案能不能成立。`sys-architecture.md` 的关键不变量和 `CLAUDE.md` 的
-Critical invariants 是硬约束——例如 `NEEDS_MANUAL` 之后不得加自动恢复路径，
+这些理由决定你的方案能不能成立。阅读 `sys-architecture.md` §6 的关键不变量，以及
+`base-state-machine.md` 的阻断规则——例如 `ROLLED_BACK_FAILED` 之后不得加自动恢复路径，
 那是设计意图而不是待修的缺陷。方案与之冲突时，改方案，不改那条约束。
 
 ### 3. 涉及落盘时读持久化层
@@ -66,8 +66,8 @@ Critical invariants 是硬约束——例如 `NEEDS_MANUAL` 之后不得加自�
 ### 4. 触及执行路径时读协调流程
 
 改动 `coordinator/` 的任何阶段，读 `base-coordination-pipeline.md` 和 `base-state-machine.md`。
-还应当确认 `CLAUDE.md` 的 Critical invariants 里「每条 `create_order` 之前已有持久化 leg 行」
-这条顺序没有被你的方案破坏——这是崩溃后能否恢复的前提。
+同时阅读 `base-execution-reliability.md` §3、§4，确认先持久化 Leg、订单请求与发送标记，
+再调用交易所的顺序没有被方案破坏——这是崩溃后能否恢复的前提。
 
 ## 一份合格的 plan 必须回答五个问题
 
@@ -82,7 +82,7 @@ Critical invariants 是硬约束——例如 `NEEDS_MANUAL` 之后不得加自�
 4. **用什么测试证明它成立。** 无副作用的阶段（Planner、Validator）用纯单测就够了；
    有副作用的（Executor、Reconciler）需要 `MockExchange` + 内存 SQLite。
    具体判据见 `directory-structure.md` §8。
-5. **哪些文档会因此过期。** 这一条在实现完成之后要真的去执行，见 `onefill-docs-sync`。
+5. **哪些文档会因此过期。** 这一条在实现完成之后要真的去执行，见 `omnitrade-docs-sync`。
 
 ## 不要做的
 
@@ -95,5 +95,5 @@ Critical invariants 是硬约束——例如 `NEEDS_MANUAL` 之后不得加自�
 
 ## 方案交付之后
 
-明确告诉用户下一步走 `onefill-implement`，并点名它开工前要读的三份规范。
+明确告诉用户下一步走 `omnitrade-implement`，并点名它开工前要读的三份规范。
 两个 skill 之间没有自动触发——不点名，下一步就靠对方自己想起来。

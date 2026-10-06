@@ -2,7 +2,7 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-09-30
+updated: 2026-10-06
 applies_to: all files under docs/ and all AI-assisted project changes
 ---
 
@@ -10,7 +10,7 @@ applies_to: all files under docs/ and all AI-assisted project changes
 
 本文档是 Omnitrade 文档系统的唯一编写规范。所有新增、修改和删除文档的工作都必须遵循本文档；当其他文档与本文档冲突时，以本文档为准。
 
-**本文档的产物是整个 `docs/` 系统，因此它自己也受 §10 的伴生核对约束**——`harness/onefill-docs-audit/` 把下面各节中可判定的断言逐条转成可执行检查。规范写得再对，也是写代码时才会被想起的那一类知识；伴生件的存在就是为了让「想起」不必依赖记性。
+**本文档的产物是整个 `docs/` 系统，因此它自己也受 §10 的伴生核对约束**——`harness/omnitrade-docs-audit/` 把下面各节中可判定的断言逐条转成可执行检查。规范写得再对，也是写代码时才会被想起的那一类知识；伴生件的存在就是为了让「想起」不必依赖记性。
 
 ## 1. 文档系统目标
 
@@ -70,7 +70,7 @@ docs/
 | `design/` | 系统架构、产品与领域约束、状态机、不变量、各层设计、交易所接入设计、策略设计、Agent 接口设计 | 回答「系统为什么这样设计、各模块如何协作」 |
 | `standards/` | 代码结构、命名、测试规范及其他开发约定 | 回答「写代码时必须遵守什么」 |
 | `reference/` | 源码 docstring 生成的 API、当前实现状态、外部 venue API 等查阅型资料 | 回答「查什么」，不描述做法 |
-| `harness/` | 项目开发使用的 skill、MCP、plugin、AGENTS.md 等 | 服务于 AI 开发流程本身，不描述产品行为 |
+| `harness/` | 项目开发使用的 skill、MCP、plugin 及 AI 开发入口约定 | 服务于 AI 开发流程本身，不描述产品行为 |
 
 设计文档和 API 文档不能再作为 `docs/` 顶层分类存在，只能出现在 `developer-guide/design/` 和 `developer-guide/reference/` 下。
 
@@ -82,7 +82,7 @@ docs/
 | 域 | 含义 | 对应源码 |
 |---|---|---|
 | `sys-` | 全系统，跨层 | 无单一包 |
-| `base-` | 执行内核与基础层（Omnitrade 本体） | `src/exchange/`、`src/market/`、`src/coordinator/`、`src/persistence/` |
+| `base-` | 公共执行内核与基础层 | `src/exchange/`、`src/market/`、`src/coordinator/`、`src/persistence/` |
 | `strat-` | 策略层（消费执行内核） | `src/strategy/` |
 | `entry-` | 外部入口与边界 | `src/cli/` |
 
@@ -151,7 +151,7 @@ applies_to: "具体模块、命令或版本范围"
 
 **`applies_to` 是机器可用的字段，不只是给人看的。** 它写出的源码路径让「这次改动推翻了哪些文档的断言」可以被反查（`grep -l 'src/persistence' docs/developer-guide/design/*.md`），这是 §10 的核对能够收敛的前提。写成一个模糊的范围，核对就退化成把全部文档重读一遍。
 
-**`SKILL.md` 不适用本节。** `harness/` 下的 skill 首先是被程序加载的 skill，其 frontmatter 字段集合是封闭的（`name` / `description` / `license` / `allowed-tools` / `metadata` / `compatibility`），多一个键就装不上。上面这五个文档字段要写就挂在 `metadata:` 键下——`harness/skills/` 与 `harness/<核对 skill>/` 下的每个 `SKILL.md` 都采用这种写法。
+**`SKILL.md` 不适用本节。** 本项目对 skill 的 frontmatter 使用封闭字段集合（`name` / `description` / `license` / `allowed-tools` / `metadata` / `compatibility`），额外字段由 `scripts/validate_skills.py` 拒绝；客户端实际加载另行验收。上面这五个文档字段要写就挂在 `metadata:` 键下——`harness/skills/` 与 `harness/<核对 skill>/` 下的每个 `SKILL.md` 都采用这种写法。
 
 ## 5. 文档生命周期
 
@@ -165,7 +165,7 @@ applies_to: "具体模块、命令或版本范围"
 
 禁止把以下内容作为当前文档保留：阶段性 subagent 契约、已完成的重构计划、过时的状态快照、与当前代码路径不一致的接入指南、无法运行的配置示例。
 
-**第 4 条最容易漏，且漏了有机械信号。** 重命名一个页面要同步四处：`mkdocs.yml` 的 nav、`developer-guide/index.md` 的表格、所有指向它的相对链接、`CLAUDE.md` 里的入口指针。前两处漏了会变成 orphan page 或死链，由 §9 的 `mkdocs build --strict` 当场抓住；后两处是纯文本路径，mkdocs 看不见，只能靠核对（§10）。
+**第 4 条最容易漏，且漏了有机械信号。** 重命名一个页面要同步四类位置：`mkdocs.yml` 的 nav、`developer-guide/index.md` 的表格、所有指向它的相对链接、根目录 `AGENTS.md` 和 `CLAUDE.md` 各自的入口指针。前两类漏了会变成 orphan page 或死链，由 §9 的 `mkdocs build --strict` 当场抓住；纯文本路径不被 MkDocs 校验，仍要逐项核对（§10）。
 
 ## 6. 术语和标识符规则
 
@@ -227,15 +227,19 @@ API Reference 以源码 docstring 自动生成内容为准。手写部分只负�
 它 `examples/` 下的页面引用的是范本自己那个项目的路径，在本仓库里必然是死链。
 新增 skill 时必须同步更新 `harness/index.md` 的索引表和 MkDocs 导航。
 
-**skill 的正文放在 `docs/` 内，`.claude/skills/<name>` 是指向它的相对符号链接。** Claude Code 只从
-`.claude/skills/` 发现项目 skill，链接让同一份正文既被它读取、又被 MkDocs 渲染，避免出现两份会
-各自漂移的副本。正文放在 `docs/` 内而非反向，是为了让文档树自成一体：MkDocs 确实会跟随 `docs/`
-内的目录软链接（实测确认，反向也能渲染），但那会让 `docs/` 依赖一个指出去的链接。
+**skill 正文只保留在 `docs/` 内。** Codex 通过 `.agents/skills/<name>`、Claude Code 通过
+`.claude/skills/<name>` 发现项目 skill；两处都使用相对符号链接直接指向同一份正文目录。
+目录名、`SKILL.md` 的 `name` 和发现链接名称必须一致。这样两个工具和 MkDocs 使用同一份
+技能内容，文档树也不依赖指向外部的链接。
+
+根目录 `AGENTS.md` 与 `CLAUDE.md` 是各工具独立的项目入口，分别包含适用工具的操作指引，
+直接关联已有设计、规范和 Harness 文档；两者不互相引用、加载或链接。同步或核对文档时，
+仍要分别维护两个入口中的路径，不把其中一个当作另一个的规则来源。
 
 ## 8. AI 开发约束
 
-这套约束已落成三个按开发阶段加载的 skill（`onefill-plan`、`onefill-implement`、
-`onefill-docs-sync`，见 [Harness](developer-guide/harness/index.md)），
+这套约束已落成三个按开发阶段加载的 skill（`omnitrade-plan`、`omnitrade-implement`、
+`omnitrade-docs-sync`，见 [Harness](developer-guide/harness/index.md)），
 它们在「设计改动」「写代码」「改完代码」三个时刻分别把下面的要求带进上下文。
 
 AI 开始编码前必须：
@@ -246,7 +250,9 @@ AI 开始编码前必须：
 4. 不得因为问题暂时没有文档就自行创建新的同义词、状态或抽象层。
 5. 代码完成后同步更新受影响的当前文档，并删除已经不适用的旧文档。
 
-**这套约束的局限要说清楚：skill 的加载由模型判断，可以被跳过。** 机器能保证的是另一部分——
+**这套约束的局限要说清楚：自然语言任务是否触发 skill 由模型判断，不能保证每次选中。**
+`scripts/validate_skills.py` 检查技能定义和两套发现链接的静态一致性，不证明运行时加载或自然触发。
+机器还能检查另一部分——
 跨层依赖边、循环导入、`persistence/` 的叶子性、公开符号唯一性、凭据不外泄，这些由
 `tests/test_architecture.py` 断言；死链与孤儿页由 `mkdocs build --strict` 断言。
 `harness/index.md` §5 把这两类分开列了，改动时值得看一眼自己依赖的是哪一类。
@@ -256,12 +262,13 @@ AI 开始编码前必须：
 文档变更完成后至少执行：
 
 ```bash
-uv run --locked --group docs mkdocs build --strict --site-dir /share/wangziping/tmp/omnitrade-mkdocs-site
+uv run --locked --group docs mkdocs build --strict --site-dir /share/$USER/tmp/omnitrade-mkdocs-site
 uv run --locked pytest -m "not network"
 ```
 
-这两条命令的可执行形式是 `scripts/verify.sh`，它同时补齐了磁盘配额所需的环境变量
-（见 `CLAUDE.md`「Disk quota」一节）；手工执行时也可以直接复制上面的命令。
+提交前运行 `scripts/verify.sh` 覆盖完整门禁；它同时设置当前用户的共享缓存与生成物路径。
+源码、环境、缓存及运行账本的存储约定见 `scripts/README.md`。涉及 Harness 正文或发现链接时，
+可单独运行 `./scripts/verify.sh skills` 检查元数据和两套发现入口。
 
 同时检查：
 
@@ -271,8 +278,8 @@ uv run --locked pytest -m "not network"
 - 没有遗留旧名称、旧路径或相互冲突的数字统计。
 - 文档变更没有把 secrets、真实凭据或生成产物写入仓库。
 
-**这份清单是给人执行的，因此它会在忙碌时被跳过。** §10 的伴生 skill 是同一份清单的可执行形式，
-区别在于它由「功能开发完成后」这个事件触发，而不是由「记得检查」触发。
+§10 的伴生 skill 把这份清单组织成可执行流程，以「功能开发完成后」作为约定的调用时机。
+完成任务时仍须确认已经运行相应核对；自然匹配遗漏时显式调用。
 
 ## 10. 伴生核对 skill
 
@@ -295,7 +302,7 @@ uv run --locked pytest -m "not network"
 | 文档的时限性 | `status: current` 的文档是否描述了代码尚不支持的内容 |
 | §5 的禁令 | 是否残留旧名称、旧路径、相互冲突的数字统计 |
 | §9 的检查项 | 全部转成可执行的核对项，逐条给出通过与否 |
-| 交叉链接 | 被改名/删除的页面：nav、索引表、相对链接、`CLAUDE.md` 指针四处是否同步 |
+| 交叉链接 | 被改名/删除的页面：nav、索引表、相对链接、`AGENTS.md` 与 `CLAUDE.md` 的独立入口指针是否同步 |
 
 **三条约束。**
 
@@ -305,7 +312,7 @@ uv run --locked pytest -m "not network"
 - 偏差只产出**条目草案**，改文档由人判定后执行；不得在核对时就地改文档——就地修改会让漂移本身
   失去记录价值。
 
-**存放。** 伴生 skill 独立存放于 `harness/onefill-docs-audit/`；本规范是规范正文，留在 `docs/`
+**存放。** 伴生 skill 独立存放于 `harness/omnitrade-docs-audit/`；本规范是规范正文，留在 `docs/`
 根目录，不搬进 `harness/`——`harness/` 收录的是服务于 AI 开发流程的 skill，不是产品文档。
 
 **其余范式的伴生件。** 同样是「断言」类产物的还有 `standards/` 下的两份规范与 `design/` 的架构分析，
