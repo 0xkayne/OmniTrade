@@ -22,13 +22,13 @@
 </g>
 <g id="clust3" class="cluster">
 <title>cluster_effect</title>
-<polygon fill="#f3eafd" stroke="#71449a" stroke-dasharray="5,2" points="828,-111.75 828,-300.75 1166,-300.75 1166,-111.75 828,-111.75"/>
-<text text-anchor="middle" x="997" y="-286.35" font-family="Helvetica,sans-Serif" font-size="13.00">有副作用阶段 —— 需 MockExchange + 内存 SQLite</text>
+<polygon fill="#f3eafd" stroke="#71449a" stroke-dasharray="5,2" points="830,-111.75 830,-300.75 1166,-300.75 1166,-111.75 830,-111.75"/>
+<text text-anchor="middle" x="998" y="-286.35" font-family="Helvetica,sans-Serif" font-size="13.00">有副作用阶段 —— 需 MockExchange + 内存 SQLite</text>
 </g>
 <!-- intent -->
 <g id="node1" class="node">
 <title>intent</title>
-<path fill="#f5f5f5" stroke="#555555" d="M447,-791.75C447,-791.75 213,-791.75 213,-791.75 207,-791.75 201,-785.75 201,-779.75 201,-779.75 201,-767.75 201,-767.75 201,-761.75 207,-755.75 213,-755.75 213,-755.75 447,-755.75 447,-755.75 453,-755.75 459,-761.75 459,-767.75 459,-767.75 459,-779.75 459,-779.75 459,-785.75 453,-791.75 447,-791.75"/>
+<path fill="#f5f5f5" stroke="#555555" d="M446.5,-791.75C446.5,-791.75 213.5,-791.75 213.5,-791.75 207.5,-791.75 201.5,-785.75 201.5,-779.75 201.5,-779.75 201.5,-767.75 201.5,-767.75 201.5,-761.75 207.5,-755.75 213.5,-755.75 213.5,-755.75 446.5,-755.75 446.5,-755.75 452.5,-755.75 458.5,-761.75 458.5,-767.75 458.5,-767.75 458.5,-779.75 458.5,-779.75 458.5,-785.75 452.5,-791.75 446.5,-791.75"/>
 <text text-anchor="middle" x="330" y="-777.35" font-family="Helvetica,sans-Serif" font-size="13.00">Intent</text>
 <text text-anchor="middle" x="330" y="-763.35" font-family="Helvetica,sans-Serif" font-size="13.00">（用户输入，不含 venue 原生 symbol）</text>
 </g>
@@ -47,7 +47,7 @@
 <!-- rejected0 -->
 <g id="node3" class="node">
 <title>rejected0</title>
-<path fill="#e8f1ff" stroke="#3264a8" d="M412,-584.75C412,-584.75 248,-584.75 248,-584.75 242,-584.75 236,-578.75 236,-572.75 236,-572.75 236,-560.75 236,-560.75 236,-554.75 242,-548.75 248,-548.75 248,-548.75 412,-548.75 412,-548.75 418,-548.75 424,-554.75 424,-560.75 424,-560.75 424,-572.75 424,-572.75 424,-578.75 418,-584.75 412,-584.75"/>
+<path fill="#e8f1ff" stroke="#3264a8" d="M411.5,-584.75C411.5,-584.75 248.5,-584.75 248.5,-584.75 242.5,-584.75 236.5,-578.75 236.5,-572.75 236.5,-572.75 236.5,-560.75 236.5,-560.75 236.5,-554.75 242.5,-548.75 248.5,-548.75 248.5,-548.75 411.5,-548.75 411.5,-548.75 417.5,-548.75 423.5,-554.75 423.5,-560.75 423.5,-560.75 423.5,-572.75 423.5,-572.75 423.5,-578.75 417.5,-584.75 411.5,-584.75"/>
 <text text-anchor="middle" x="330" y="-570.35" font-family="Helvetica,sans-Serif" font-size="13.00">REJECTED</text>
 <text text-anchor="middle" x="330" y="-556.35" font-family="Helvetica,sans-Serif" font-size="13.00">人工介入前不再接受新 Intent</text>
 </g>
@@ -56,22 +56,22 @@
 <title>block&#45;&gt;rejected0</title>
 <path fill="none" stroke="#666666" d="M330,-660.56C330,-642.96 330,-615.36 330,-594.82"/>
 <polygon fill="#666666" stroke="#666666" points="333.5,-594.82 330,-584.82 326.5,-594.82 333.5,-594.82"/>
-<text text-anchor="middle" x="336.5" y="-632.75" font-family="Helvetica,sans-Serif" font-size="10.00">是</text>
+<text text-anchor="middle" x="335" y="-632.75" font-family="Helvetica,sans-Serif" font-size="10.00">是</text>
 </g>
 <!-- planner -->
 <g id="node4" class="node">
 <title>planner</title>
-<path fill="#ffffff" stroke="#3c7a4a" d="M846,-591.75C846,-591.75 680,-591.75 680,-591.75 674,-591.75 668,-585.75 668,-579.75 668,-579.75 668,-553.75 668,-553.75 668,-547.75 674,-541.75 680,-541.75 680,-541.75 846,-541.75 846,-541.75 852,-541.75 858,-547.75 858,-553.75 858,-553.75 858,-579.75 858,-579.75 858,-585.75 852,-591.75 846,-591.75"/>
-<text text-anchor="middle" x="763" y="-577.35" font-family="Helvetica,sans-Serif" font-size="13.00">Planner.plan()</text>
-<text text-anchor="middle" x="763" y="-563.35" font-family="Helvetica,sans-Serif" font-size="13.00">planner.py</text>
-<text text-anchor="middle" x="763" y="-549.35" font-family="Helvetica,sans-Serif" font-size="13.00">解析 Instrument · 取 Quote</text>
+<path fill="#ffffff" stroke="#3c7a4a" d="M844,-591.75C844,-591.75 680,-591.75 680,-591.75 674,-591.75 668,-585.75 668,-579.75 668,-579.75 668,-553.75 668,-553.75 668,-547.75 674,-541.75 680,-541.75 680,-541.75 844,-541.75 844,-541.75 850,-541.75 856,-547.75 856,-553.75 856,-553.75 856,-579.75 856,-579.75 856,-585.75 850,-591.75 844,-591.75"/>
+<text text-anchor="middle" x="762" y="-577.35" font-family="Helvetica,sans-Serif" font-size="13.00">Planner.plan()</text>
+<text text-anchor="middle" x="762" y="-563.35" font-family="Helvetica,sans-Serif" font-size="13.00">planner.py</text>
+<text text-anchor="middle" x="762" y="-549.35" font-family="Helvetica,sans-Serif" font-size="13.00">解析 Instrument · 取 Quote</text>
 </g>
 <!-- block&#45;&gt;planner -->
 <g id="edge3" class="edge">
 <title>block&#45;&gt;planner</title>
-<path fill="none" stroke="#666666" d="M442.53,-667.16C506.82,-658.99 588.27,-645.02 658,-621.75 677.21,-615.34 697.23,-605.84 714.57,-596.58"/>
-<polygon fill="#666666" stroke="#666666" points="716.27,-599.64 723.38,-591.78 712.92,-593.5 716.27,-599.64"/>
-<text text-anchor="middle" x="638.5" y="-632.75" font-family="Helvetica,sans-Serif" font-size="10.00">否</text>
+<path fill="none" stroke="#666666" d="M442.94,-667.21C507.18,-659.07 588.45,-645.11 658,-621.75 676.88,-615.41 696.52,-606.03 713.59,-596.85"/>
+<polygon fill="#666666" stroke="#666666" points="715.7,-599.68 722.78,-591.79 712.33,-593.55 715.7,-599.68"/>
+<text text-anchor="middle" x="637" y="-632.75" font-family="Helvetica,sans-Serif" font-size="10.00">否</text>
 </g>
 <!-- validator -->
 <g id="node5" class="node">
@@ -84,25 +84,25 @@
 <!-- planner&#45;&gt;validator -->
 <g id="edge5" class="edge">
 <title>planner&#45;&gt;validator</title>
-<path fill="none" stroke="#666666" d="M771.81,-541.53C776.3,-529.19 781.83,-513.97 786.73,-500.5"/>
-<polygon fill="#666666" stroke="#666666" points="790.03,-501.66 790.16,-491.06 783.45,-499.26 790.03,-501.66"/>
-<text text-anchor="middle" x="793" y="-513.75" font-family="Helvetica,sans-Serif" font-size="10.00">Plan</text>
+<path fill="none" stroke="#666666" d="M771.05,-541.53C775.66,-529.19 781.35,-513.97 786.39,-500.5"/>
+<polygon fill="#666666" stroke="#666666" points="789.69,-501.65 789.91,-491.06 783.13,-499.2 789.69,-501.65"/>
+<text text-anchor="middle" x="792" y="-513.75" font-family="Helvetica,sans-Serif" font-size="10.00">Plan</text>
 </g>
 <!-- store -->
 <g id="node9" class="node">
 <title>store</title>
-<path fill="#fff3df" stroke="#a66a14" d="M486,-62.4C486,-65.83 451.94,-68.63 410,-68.63 368.06,-68.63 334,-65.83 334,-62.4 334,-62.4 334,-6.35 334,-6.35 334,-2.92 368.06,-0.12 410,-0.12 451.94,-0.12 486,-2.92 486,-6.35 486,-6.35 486,-62.4 486,-62.4"/>
-<path fill="none" stroke="#a66a14" d="M486,-62.4C486,-58.96 451.94,-56.17 410,-56.17 368.06,-56.17 334,-58.96 334,-62.4"/>
-<text text-anchor="middle" x="410" y="-44.98" font-family="Helvetica,sans-Serif" font-size="13.00">PersistenceStore</text>
-<text text-anchor="middle" x="410" y="-30.98" font-family="Helvetica,sans-Serif" font-size="13.00">persistence/store.py</text>
-<text text-anchor="middle" x="410" y="-16.98" font-family="Helvetica,sans-Serif" font-size="13.00">SQLite + JSONL</text>
+<path fill="#fff3df" stroke="#a66a14" d="M498,-62.4C498,-65.83 463.94,-68.63 422,-68.63 380.06,-68.63 346,-65.83 346,-62.4 346,-62.4 346,-6.35 346,-6.35 346,-2.92 380.06,-0.12 422,-0.12 463.94,-0.12 498,-2.92 498,-6.35 498,-6.35 498,-62.4 498,-62.4"/>
+<path fill="none" stroke="#a66a14" d="M498,-62.4C498,-58.96 463.94,-56.17 422,-56.17 380.06,-56.17 346,-58.96 346,-62.4"/>
+<text text-anchor="middle" x="422" y="-44.98" font-family="Helvetica,sans-Serif" font-size="13.00">PersistenceStore</text>
+<text text-anchor="middle" x="422" y="-30.98" font-family="Helvetica,sans-Serif" font-size="13.00">persistence/store.py</text>
+<text text-anchor="middle" x="422" y="-16.98" font-family="Helvetica,sans-Serif" font-size="13.00">SQLite + JSONL</text>
 </g>
 <!-- planner&#45;&gt;store -->
 <g id="edge18" class="edge">
 <title>planner&#45;&gt;store</title>
-<path fill="none" stroke="#666666" stroke-dasharray="5,2" d="M752.69,-541.52C747.96,-531.57 741.86,-520.2 735,-510.75 727.61,-500.58 719.81,-502.36 715,-490.75 706.5,-470.22 700.43,-457.53 715,-440.75 735.75,-416.85 826.11,-431.16 856,-420.75 881.77,-411.78 895.42,-413.42 909,-389.75 921.83,-367.39 926.72,-350.47 909,-331.75 892.32,-314.13 709.42,-335.53 691,-319.75 656.84,-290.49 701.09,-253.25 670,-220.75 607.48,-155.4 542.59,-227.52 473,-169.75 445.13,-146.61 428.87,-108.35 419.87,-78.56"/>
-<polygon fill="#666666" stroke="#666666" points="423.2,-77.48 417.09,-68.82 416.47,-79.4 423.2,-77.48"/>
-<text text-anchor="middle" x="745" y="-311.75" font-family="Helvetica,sans-Serif" font-size="10.00">读 Instrument / Quote</text>
+<path fill="none" stroke="#666666" stroke-dasharray="5,2" d="M752.19,-541.5C747.64,-531.55 741.75,-520.18 735,-510.75 727.69,-500.53 719.81,-502.36 715,-490.75 706.5,-470.22 700.54,-457.62 715,-440.75 733.88,-418.72 816.28,-429.31 844,-420.75 874.58,-411.31 891.92,-416.82 909,-389.75 922.76,-367.95 926.71,-350.48 909,-331.75 892.56,-314.37 712.24,-335.24 694,-319.75 659.64,-290.58 702.69,-253.76 672,-220.75 618.29,-162.98 564.19,-218.28 502,-169.75 471.77,-146.16 450.55,-107.71 437.6,-77.97"/>
+<polygon fill="#666666" stroke="#666666" points="440.78,-76.51 433.68,-68.65 434.33,-79.22 440.78,-76.51"/>
+<text text-anchor="middle" x="746" y="-311.75" font-family="Helvetica,sans-Serif" font-size="10.00">读 Instrument / Quote</text>
 </g>
 <!-- rej_plan -->
 <g id="node11" class="node">
@@ -113,8 +113,8 @@
 <!-- planner&#45;&gt;rej_plan -->
 <g id="edge4" class="edge">
 <title>planner&#45;&gt;rej_plan</title>
-<path fill="none" stroke="#666666" d="M670.97,-541.67C645.3,-534.15 623.21,-526.57 619,-521.75 612.41,-514.21 609.68,-503.77 608.76,-494.01"/>
-<polygon fill="#666666" stroke="#666666" points="612.25,-493.72 608.38,-483.86 605.26,-493.98 612.25,-493.72"/>
+<path fill="none" stroke="#666666" d="M670.6,-541.64C645.12,-534.12 623.18,-526.55 619,-521.75 612.41,-514.2 609.68,-503.76 608.77,-494"/>
+<polygon fill="#666666" stroke="#666666" points="612.26,-493.71 608.39,-483.85 605.26,-493.97 612.26,-493.71"/>
 <text text-anchor="middle" x="676" y="-513.75" font-family="Helvetica,sans-Serif" font-size="10.00">is_acceptable == false</text>
 </g>
 <!-- risk -->
@@ -130,7 +130,7 @@
 <title>validator&#45;&gt;risk</title>
 <path fill="none" stroke="#666666" d="M798.76,-440.53C798.63,-428.43 798.48,-413.56 798.35,-400.29"/>
 <polygon fill="#666666" stroke="#666666" points="801.85,-400.03 798.25,-390.06 794.85,-400.1 801.85,-400.03"/>
-<text text-anchor="middle" x="824" y="-412.75" font-family="Helvetica,sans-Serif" font-size="10.00">校验通过</text>
+<text text-anchor="middle" x="818" y="-412.75" font-family="Helvetica,sans-Serif" font-size="10.00">校验通过</text>
 </g>
 <!-- rej_valid -->
 <g id="node12" class="node">
@@ -143,72 +143,72 @@
 <title>validator&#45;&gt;rej_valid</title>
 <path fill="none" stroke="#666666" d="M870.8,-458.84C911.9,-453.21 963.4,-442.21 1005,-420.75 1019.69,-413.17 1033.49,-401.03 1044.14,-390.08"/>
 <polygon fill="#666666" stroke="#666666" points="1046.71,-392.46 1050.98,-382.76 1041.59,-387.68 1046.71,-392.46"/>
-<text text-anchor="middle" x="1034" y="-412.75" font-family="Helvetica,sans-Serif" font-size="10.00">失败</text>
+<text text-anchor="middle" x="1031" y="-412.75" font-family="Helvetica,sans-Serif" font-size="10.00">失败</text>
 </g>
 <!-- executor -->
 <g id="node7" class="node">
 <title>executor</title>
-<path fill="#ffffff" stroke="#71449a" d="M1046,-270.75C1046,-270.75 848,-270.75 848,-270.75 842,-270.75 836,-264.75 836,-258.75 836,-258.75 836,-232.75 836,-232.75 836,-226.75 842,-220.75 848,-220.75 848,-220.75 1046,-220.75 1046,-220.75 1052,-220.75 1058,-226.75 1058,-232.75 1058,-232.75 1058,-258.75 1058,-258.75 1058,-264.75 1052,-270.75 1046,-270.75"/>
-<text text-anchor="middle" x="947" y="-256.35" font-family="Helvetica,sans-Serif" font-size="13.00">Executor.execute()</text>
-<text text-anchor="middle" x="947" y="-242.35" font-family="Helvetica,sans-Serif" font-size="13.00">executor.py</text>
-<text text-anchor="middle" x="947" y="-228.35" font-family="Helvetica,sans-Serif" font-size="13.00">固定保护价 / 临发单预检 / 顺序拆单</text>
+<path fill="#ffffff" stroke="#71449a" d="M1048,-270.75C1048,-270.75 850,-270.75 850,-270.75 844,-270.75 838,-264.75 838,-258.75 838,-258.75 838,-232.75 838,-232.75 838,-226.75 844,-220.75 850,-220.75 850,-220.75 1048,-220.75 1048,-220.75 1054,-220.75 1060,-226.75 1060,-232.75 1060,-232.75 1060,-258.75 1060,-258.75 1060,-264.75 1054,-270.75 1048,-270.75"/>
+<text text-anchor="middle" x="949" y="-256.35" font-family="Helvetica,sans-Serif" font-size="13.00">Executor.execute()</text>
+<text text-anchor="middle" x="949" y="-242.35" font-family="Helvetica,sans-Serif" font-size="13.00">executor.py</text>
+<text text-anchor="middle" x="949" y="-228.35" font-family="Helvetica,sans-Serif" font-size="13.00">固定保护价 / 临发单预检 / 顺序拆单</text>
 </g>
 <!-- risk&#45;&gt;executor -->
 <g id="edge9" class="edge">
 <title>risk&#45;&gt;executor</title>
-<path fill="none" stroke="#666666" d="M828.87,-339.51C851.92,-321.41 883.58,-296.55 908.32,-277.12"/>
-<polygon fill="#666666" stroke="#666666" points="910.72,-279.69 916.42,-270.76 906.4,-274.18 910.72,-279.69"/>
-<text text-anchor="middle" x="915" y="-311.75" font-family="Helvetica,sans-Serif" font-size="10.00">通过 → VALIDATED</text>
+<path fill="none" stroke="#666666" d="M829.29,-339.51C852.65,-321.41 884.73,-296.55 909.8,-277.12"/>
+<polygon fill="#666666" stroke="#666666" points="912.25,-279.65 918.01,-270.76 907.96,-274.12 912.25,-279.65"/>
+<text text-anchor="middle" x="912" y="-311.75" font-family="Helvetica,sans-Serif" font-size="10.00">通过 → VALIDATED</text>
 </g>
 <!-- rej_risk -->
 <g id="node13" class="node">
 <title>rej_risk</title>
-<path fill="#e8f1ff" stroke="#3264a8" d="M645.5,-263.75C645.5,-263.75 588.5,-263.75 588.5,-263.75 582.5,-263.75 576.5,-257.75 576.5,-251.75 576.5,-251.75 576.5,-239.75 576.5,-239.75 576.5,-233.75 582.5,-227.75 588.5,-227.75 588.5,-227.75 645.5,-227.75 645.5,-227.75 651.5,-227.75 657.5,-233.75 657.5,-239.75 657.5,-239.75 657.5,-251.75 657.5,-251.75 657.5,-257.75 651.5,-263.75 645.5,-263.75"/>
-<text text-anchor="middle" x="617" y="-242.35" font-family="Helvetica,sans-Serif" font-size="13.00">REJECTED</text>
+<path fill="#e8f1ff" stroke="#3264a8" d="M647.5,-263.75C647.5,-263.75 590.5,-263.75 590.5,-263.75 584.5,-263.75 578.5,-257.75 578.5,-251.75 578.5,-251.75 578.5,-239.75 578.5,-239.75 578.5,-233.75 584.5,-227.75 590.5,-227.75 590.5,-227.75 647.5,-227.75 647.5,-227.75 653.5,-227.75 659.5,-233.75 659.5,-239.75 659.5,-239.75 659.5,-251.75 659.5,-251.75 659.5,-257.75 653.5,-263.75 647.5,-263.75"/>
+<text text-anchor="middle" x="619" y="-242.35" font-family="Helvetica,sans-Serif" font-size="13.00">REJECTED</text>
 </g>
 <!-- risk&#45;&gt;rej_risk -->
 <g id="edge8" class="edge">
 <title>risk&#45;&gt;rej_risk</title>
-<path fill="none" stroke="#666666" d="M699.23,-355.58C674.74,-349.06 650.52,-338.07 633,-319.75 621.42,-307.64 617.45,-289.16 616.36,-273.82"/>
-<polygon fill="#666666" stroke="#666666" points="619.86,-273.7 616.01,-263.83 612.86,-273.94 619.86,-273.7"/>
-<text text-anchor="middle" x="646" y="-311.75" font-family="Helvetica,sans-Serif" font-size="10.00">失败</text>
+<path fill="none" stroke="#666666" d="M699.24,-353.08C677.05,-346.48 655.28,-336.07 639,-319.75 627.01,-307.73 622.03,-289.25 620.04,-273.89"/>
+<polygon fill="#666666" stroke="#666666" points="623.51,-273.5 619.08,-263.88 616.55,-274.16 623.51,-273.5"/>
+<text text-anchor="middle" x="649" y="-311.75" font-family="Helvetica,sans-Serif" font-size="10.00">失败</text>
 </g>
 <!-- reconciler -->
 <g id="node8" class="node">
 <title>reconciler</title>
-<path fill="#ffffff" stroke="#71449a" d="M1015,-169.75C1015,-169.75 857,-169.75 857,-169.75 851,-169.75 845,-163.75 845,-157.75 845,-157.75 845,-131.75 845,-131.75 845,-125.75 851,-119.75 857,-119.75 857,-119.75 1015,-119.75 1015,-119.75 1021,-119.75 1027,-125.75 1027,-131.75 1027,-131.75 1027,-157.75 1027,-157.75 1027,-163.75 1021,-169.75 1015,-169.75"/>
-<text text-anchor="middle" x="936" y="-155.35" font-family="Helvetica,sans-Serif" font-size="13.00">Reconciler.reconcile()</text>
-<text text-anchor="middle" x="936" y="-141.35" font-family="Helvetica,sans-Serif" font-size="13.00">reconciler.py</text>
-<text text-anchor="middle" x="936" y="-127.35" font-family="Helvetica,sans-Serif" font-size="13.00">逐腿先确认撤单，再保护补偿</text>
+<path fill="#ffffff" stroke="#71449a" d="M1017,-169.75C1017,-169.75 859,-169.75 859,-169.75 853,-169.75 847,-163.75 847,-157.75 847,-157.75 847,-131.75 847,-131.75 847,-125.75 853,-119.75 859,-119.75 859,-119.75 1017,-119.75 1017,-119.75 1023,-119.75 1029,-125.75 1029,-131.75 1029,-131.75 1029,-157.75 1029,-157.75 1029,-163.75 1023,-169.75 1017,-169.75"/>
+<text text-anchor="middle" x="938" y="-155.35" font-family="Helvetica,sans-Serif" font-size="13.00">Reconciler.reconcile()</text>
+<text text-anchor="middle" x="938" y="-141.35" font-family="Helvetica,sans-Serif" font-size="13.00">reconciler.py</text>
+<text text-anchor="middle" x="938" y="-127.35" font-family="Helvetica,sans-Serif" font-size="13.00">逐腿先确认撤单，再保护补偿</text>
 </g>
 <!-- executor&#45;&gt;reconciler -->
 <g id="edge11" class="edge">
 <title>executor&#45;&gt;reconciler</title>
-<path fill="none" stroke="#666666" d="M944.31,-220.53C942.96,-208.43 941.31,-193.56 939.84,-180.29"/>
-<polygon fill="#666666" stroke="#666666" points="943.28,-179.61 938.7,-170.06 936.33,-180.39 943.28,-179.61"/>
-<text text-anchor="middle" x="980" y="-192.75" font-family="Helvetica,sans-Serif" font-size="10.00">PARTIAL_FILLED</text>
+<path fill="none" stroke="#666666" d="M946.31,-220.53C944.96,-208.43 943.31,-193.56 941.84,-180.29"/>
+<polygon fill="#666666" stroke="#666666" points="945.28,-179.61 940.7,-170.06 938.33,-180.39 945.28,-179.61"/>
+<text text-anchor="middle" x="982" y="-192.75" font-family="Helvetica,sans-Serif" font-size="10.00">PARTIAL_FILLED</text>
 </g>
 <!-- executor&#45;&gt;store -->
 <g id="edge14" class="edge">
 <title>executor&#45;&gt;store</title>
-<path fill="none" stroke="#b3261e" stroke-width="2" d="M835.82,-239.33C755.09,-231.68 645.19,-213.37 558,-169.75 512.93,-147.21 471.38,-107.01 443.85,-76.44"/>
-<polygon fill="#b3261e" stroke="#b3261e" stroke-width="2" points="446.41,-74.05 437.16,-68.89 441.17,-78.69 446.41,-74.05"/>
-<text text-anchor="middle" x="618.5" y="-142.25" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#b3261e">① 先落 Leg + OrderRow</text>
+<path fill="none" stroke="#b3261e" stroke-width="2" d="M837.86,-233.55C767.03,-223.4 674.68,-204.48 599,-169.75 548.03,-146.36 497.88,-106.21 464.05,-75.88"/>
+<polygon fill="#b3261e" stroke="#b3261e" stroke-width="2" points="466,-72.92 456.24,-68.79 461.29,-78.1 466,-72.92"/>
+<text text-anchor="middle" x="656" y="-142.25" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#b3261e">① 先落 Leg + OrderRow</text>
 </g>
 <!-- venue -->
 <g id="node10" class="node">
 <title>venue</title>
-<path fill="#f5f5f5" stroke="#555555" d="M712,-54.42C712,-56.88 667.63,-58.88 613,-58.88 558.37,-58.88 514,-56.88 514,-54.42 514,-54.42 514,-14.33 514,-14.33 514,-11.87 558.37,-9.87 613,-9.87 667.63,-9.87 712,-11.87 712,-14.33 712,-14.33 712,-54.42 712,-54.42"/>
-<path fill="none" stroke="#555555" d="M712,-54.42C712,-51.96 667.63,-49.97 613,-49.97 558.37,-49.97 514,-51.96 514,-54.42"/>
-<text text-anchor="middle" x="613" y="-37.98" font-family="Helvetica,sans-Serif" font-size="13.00">venue</text>
-<text text-anchor="middle" x="613" y="-23.98" font-family="Helvetica,sans-Serif" font-size="13.00">exchange/ · CCXTExchange</text>
+<path fill="#f5f5f5" stroke="#555555" d="M789,-54.42C789,-56.88 744.63,-58.88 690,-58.88 635.37,-58.88 591,-56.88 591,-54.42 591,-54.42 591,-14.33 591,-14.33 591,-11.87 635.37,-9.87 690,-9.87 744.63,-9.87 789,-11.87 789,-14.33 789,-14.33 789,-54.42 789,-54.42"/>
+<path fill="none" stroke="#555555" d="M789,-54.42C789,-51.96 744.63,-49.97 690,-49.97 635.37,-49.97 591,-51.96 591,-54.42"/>
+<text text-anchor="middle" x="690" y="-37.98" font-family="Helvetica,sans-Serif" font-size="13.00">venue</text>
+<text text-anchor="middle" x="690" y="-23.98" font-family="Helvetica,sans-Serif" font-size="13.00">exchange/ · CCXTExchange</text>
 </g>
 <!-- executor&#45;&gt;venue -->
 <g id="edge15" class="edge">
 <title>executor&#45;&gt;venue</title>
-<path fill="none" stroke="#b3261e" stroke-width="2" d="M868.47,-220.65C833.53,-208.15 792.75,-191 759,-169.75 712.97,-140.78 668.18,-96.43 640.61,-66.69"/>
-<polygon fill="#b3261e" stroke="#b3261e" stroke-width="2" points="642.98,-64.1 633.65,-59.09 637.82,-68.83 642.98,-64.1"/>
-<text text-anchor="middle" x="796" y="-142.25" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#b3261e">② create_order</text>
+<path fill="none" stroke="#b3261e" stroke-width="2" d="M851.83,-220.61C820.17,-209.16 786.61,-192.77 761,-169.75 730.5,-142.34 710.86,-98.68 700.14,-68.6"/>
+<polygon fill="#b3261e" stroke="#b3261e" stroke-width="2" points="703.39,-67.3 696.84,-58.97 696.77,-69.56 703.39,-67.3"/>
+<text text-anchor="middle" x="798" y="-142.25" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#b3261e">② create_order</text>
 </g>
 <!-- done -->
 <g id="node14" class="node">
@@ -220,70 +220,70 @@
 <!-- executor&#45;&gt;done -->
 <g id="edge10" class="edge">
 <title>executor&#45;&gt;done</title>
-<path fill="none" stroke="#666666" d="M1023.1,-220.7C1066.43,-206.62 1121.57,-188.06 1170,-169.75 1172.68,-168.74 1175.43,-167.67 1178.19,-166.58"/>
-<polygon fill="#666666" stroke="#666666" points="1179.63,-169.77 1187.6,-162.79 1177.01,-163.28 1179.63,-169.77"/>
+<path fill="none" stroke="#666666" d="M1024.15,-220.72C1067.13,-206.61 1121.89,-188.01 1170,-169.75 1172.68,-168.73 1175.43,-167.66 1178.19,-166.57"/>
+<polygon fill="#666666" stroke="#666666" points="1179.63,-169.76 1187.59,-162.77 1177.01,-163.27 1179.63,-169.76"/>
 <text text-anchor="middle" x="1137" y="-192.75" font-family="Helvetica,sans-Serif" font-size="10.00">ALL_FILLED</text>
 </g>
 <!-- reconciler&#45;&gt;store -->
 <g id="edge17" class="edge">
 <title>reconciler&#45;&gt;store</title>
-<path fill="none" stroke="#666666" stroke-dasharray="5,2" d="M844.81,-132.77C756.28,-120.99 618.58,-99.71 502,-68.75 500.06,-68.23 498.1,-67.7 496.14,-67.14"/>
-<polygon fill="#666666" stroke="#666666" points="496.81,-63.69 486.23,-64.19 494.82,-70.4 496.81,-63.69"/>
-<text text-anchor="middle" x="657" y="-91.75" font-family="Helvetica,sans-Serif" font-size="10.00">更新状态</text>
+<path fill="none" stroke="#666666" stroke-dasharray="5,2" d="M846.87,-124.8C774.29,-109.69 670.12,-87.95 579,-68.75 556.08,-63.92 531.28,-58.66 508.31,-53.78"/>
+<polygon fill="#666666" stroke="#666666" points="508.76,-50.3 498.25,-51.64 507.3,-57.14 508.76,-50.3"/>
+<text text-anchor="middle" x="737" y="-91.75" font-family="Helvetica,sans-Serif" font-size="10.00">更新状态</text>
 </g>
 <!-- reconciler&#45;&gt;venue -->
 <g id="edge16" class="edge">
 <title>reconciler&#45;&gt;venue</title>
-<path fill="none" stroke="#71449a" stroke-width="2" d="M864.32,-119.7C812.96,-102.47 743.85,-79.28 691.09,-61.58"/>
-<polygon fill="#71449a" stroke="#71449a" stroke-width="2" points="692.04,-58.2 681.44,-58.34 689.81,-64.84 692.04,-58.2"/>
-<text text-anchor="middle" x="822.5" y="-91.75" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#71449a">反向单</text>
+<path fill="none" stroke="#71449a" stroke-width="2" d="M882.96,-119.7C844.65,-102.96 793.46,-80.59 753.43,-63.09"/>
+<polygon fill="#71449a" stroke="#71449a" stroke-width="2" points="754.6,-59.78 744.03,-58.99 751.79,-66.2 754.6,-59.78"/>
+<text text-anchor="middle" x="851" y="-91.75" font-family="Helvetica,sans-Serif" font-size="10.00" fill="#71449a">反向单</text>
 </g>
 <!-- rolled -->
 <g id="node15" class="node">
 <title>rolled</title>
-<path fill="#e8f1ff" stroke="#3264a8" d="M898.5,-52.38C898.5,-52.38 811.5,-52.38 811.5,-52.38 805.5,-52.38 799.5,-46.38 799.5,-40.38 799.5,-40.38 799.5,-28.37 799.5,-28.37 799.5,-22.38 805.5,-16.38 811.5,-16.38 811.5,-16.38 898.5,-16.38 898.5,-16.38 904.5,-16.38 910.5,-22.38 910.5,-28.38 910.5,-28.38 910.5,-40.38 910.5,-40.38 910.5,-46.38 904.5,-52.38 898.5,-52.38"/>
-<text text-anchor="middle" x="855" y="-37.98" font-family="Helvetica,sans-Serif" font-size="13.00">终态：已补偿</text>
-<text text-anchor="middle" x="855" y="-23.98" font-family="Helvetica,sans-Serif" font-size="13.00">ROLLED_BACK</text>
+<path fill="#e8f1ff" stroke="#3264a8" d="M947.5,-52.38C947.5,-52.38 860.5,-52.38 860.5,-52.38 854.5,-52.38 848.5,-46.38 848.5,-40.38 848.5,-40.38 848.5,-28.37 848.5,-28.37 848.5,-22.38 854.5,-16.38 860.5,-16.38 860.5,-16.38 947.5,-16.38 947.5,-16.38 953.5,-16.38 959.5,-22.38 959.5,-28.38 959.5,-28.38 959.5,-40.38 959.5,-40.38 959.5,-46.38 953.5,-52.38 947.5,-52.38"/>
+<text text-anchor="middle" x="904" y="-37.98" font-family="Helvetica,sans-Serif" font-size="13.00">终态：已补偿</text>
+<text text-anchor="middle" x="904" y="-23.98" font-family="Helvetica,sans-Serif" font-size="13.00">ROLLED_BACK</text>
 </g>
 <!-- reconciler&#45;&gt;rolled -->
 <g id="edge12" class="edge">
 <title>reconciler&#45;&gt;rolled</title>
-<path fill="none" stroke="#666666" d="M918.02,-119.7C904.97,-102.23 887.33,-78.63 874.03,-60.84"/>
-<polygon fill="#666666" stroke="#666666" points="876.68,-58.54 867.89,-52.63 871.08,-62.73 876.68,-58.54"/>
-<text text-anchor="middle" x="928" y="-91.75" font-family="Helvetica,sans-Serif" font-size="10.00">补偿成交</text>
+<path fill="none" stroke="#666666" d="M930.45,-119.7C925.12,-102.7 917.97,-79.91 912.45,-62.31"/>
+<polygon fill="#666666" stroke="#666666" points="915.75,-61.12 909.41,-52.63 909.07,-63.22 915.75,-61.12"/>
+<text text-anchor="middle" x="944" y="-91.75" font-family="Helvetica,sans-Serif" font-size="10.00">补偿成交</text>
 </g>
 <!-- failed -->
 <g id="node16" class="node">
 <title>failed</title>
-<path fill="#fdecea" stroke="#b3261e" d="M1086,-59.38C1086,-59.38 948,-59.38 948,-59.38 942,-59.38 936,-53.38 936,-47.38 936,-47.38 936,-21.38 936,-21.38 936,-15.38 942,-9.38 948,-9.38 948,-9.38 1086,-9.38 1086,-9.38 1092,-9.38 1098,-15.38 1098,-21.38 1098,-21.38 1098,-47.38 1098,-47.38 1098,-53.38 1092,-59.38 1086,-59.38"/>
-<text text-anchor="middle" x="1017" y="-44.98" font-family="Helvetica,sans-Serif" font-size="13.00">终态：补偿失败</text>
-<text text-anchor="middle" x="1017" y="-30.98" font-family="Helvetica,sans-Serif" font-size="13.00">ROLLED_BACK_FAILED</text>
-<text text-anchor="middle" x="1017" y="-16.98" font-family="Helvetica,sans-Serif" font-size="13.00">阻塞后续 Intent</text>
+<path fill="#fdecea" stroke="#b3261e" d="M1135,-59.38C1135,-59.38 997,-59.38 997,-59.38 991,-59.38 985,-53.38 985,-47.38 985,-47.38 985,-21.38 985,-21.38 985,-15.38 991,-9.38 997,-9.38 997,-9.38 1135,-9.38 1135,-9.38 1141,-9.38 1147,-15.38 1147,-21.38 1147,-21.38 1147,-47.38 1147,-47.38 1147,-53.38 1141,-59.38 1135,-59.38"/>
+<text text-anchor="middle" x="1066" y="-44.98" font-family="Helvetica,sans-Serif" font-size="13.00">终态：补偿失败</text>
+<text text-anchor="middle" x="1066" y="-30.98" font-family="Helvetica,sans-Serif" font-size="13.00">ROLLED_BACK_FAILED</text>
+<text text-anchor="middle" x="1066" y="-16.98" font-family="Helvetica,sans-Serif" font-size="13.00">阻塞后续 Intent</text>
 </g>
 <!-- reconciler&#45;&gt;failed -->
 <g id="edge13" class="edge">
 <title>reconciler&#45;&gt;failed</title>
-<path fill="none" stroke="#666666" d="M953.98,-119.7C965.33,-104.51 980.14,-84.69 992.55,-68.08"/>
-<polygon fill="#666666" stroke="#666666" points="995.61,-69.84 998.79,-59.73 990,-65.65 995.61,-69.84"/>
-<text text-anchor="middle" x="1002" y="-91.75" font-family="Helvetica,sans-Serif" font-size="10.00">补偿失败</text>
+<path fill="none" stroke="#666666" d="M966.41,-119.7C985,-103.95 1009.48,-83.23 1029.51,-66.27"/>
+<polygon fill="#666666" stroke="#666666" points="1031.86,-68.87 1037.23,-59.73 1027.34,-63.53 1031.86,-68.87"/>
+<text text-anchor="middle" x="1022" y="-91.75" font-family="Helvetica,sans-Serif" font-size="10.00">补偿失败</text>
 </g>
 <!-- rej_plan&#45;&gt;store -->
 <g id="edge19" class="edge">
 <title>rej_plan&#45;&gt;store</title>
-<path fill="none" stroke="#666666" stroke-dasharray="1,5" d="M637.79,-447.59C643.32,-444.86 649.21,-442.4 655,-440.75 688.63,-431.2 945.08,-446.24 969,-420.75 996.07,-391.9 995.38,-361.22 969,-331.75 952.9,-313.76 884.85,-323.56 861,-319.75 858.45,-319.34 772,-302.38 770,-300.75 734.51,-271.83 724.87,-138.89 688,-111.75 668.02,-97.04 601.11,-105.59 577,-99.75 547.29,-92.55 515.74,-81.37 488.16,-70.34"/>
-<polygon fill="#666666" stroke="#666666" points="489.17,-66.97 478.58,-66.45 486.53,-73.46 489.17,-66.97"/>
+<path fill="none" stroke="#666666" stroke-dasharray="1,5" d="M637.79,-447.59C643.32,-444.86 649.21,-442.4 655,-440.75 688.63,-431.2 945.08,-446.24 969,-420.75 996.07,-391.9 995.4,-361.21 969,-331.75 952.74,-313.6 884.05,-323.66 860,-319.75 855.06,-318.95 775.87,-303.92 772,-300.75 736.6,-271.71 726.97,-138.76 690,-111.75 668.54,-96.07 596.72,-106.43 571,-99.75 544.64,-92.9 516.94,-82.05 492.68,-71.19"/>
+<polygon fill="#666666" stroke="#666666" points="494.11,-68 483.56,-67.04 491.21,-74.37 494.11,-68"/>
 </g>
 <!-- rej_valid&#45;&gt;store -->
 <g id="edge20" class="edge">
 <title>rej_valid&#45;&gt;store</title>
-<path fill="none" stroke="#666666" stroke-dasharray="1,5" d="M1038.16,-346.7C1028.11,-341.07 1016.37,-335.33 1005,-331.75 962.73,-318.43 949.56,-327.93 906,-319.75 886.61,-316.11 882.24,-313.09 863,-308.75 844.89,-304.67 836.86,-311.88 822,-300.75 746.25,-244.05 800.97,-166.78 724,-111.75 694.75,-90.84 679.36,-106.25 644,-99.75 580.47,-88.06 564.06,-86.69 502,-68.75 500.04,-68.18 498.06,-67.6 496.07,-66.99"/>
-<polygon fill="#666666" stroke="#666666" points="496.64,-63.5 486.05,-63.85 494.54,-70.18 496.64,-63.5"/>
+<path fill="none" stroke="#666666" stroke-dasharray="1,5" d="M1038.15,-346.71C1028.11,-341.08 1016.37,-335.34 1005,-331.75 963.16,-318.54 950.17,-327.64 907,-319.75 886.75,-316.05 882.08,-313.32 862,-308.75 845.17,-304.92 837.74,-311.19 824,-300.75 748.67,-243.49 803.96,-165.38 726,-111.75 706.47,-98.31 643.17,-104.77 620,-99.75 582.54,-91.63 542.15,-79.19 507.67,-67.41"/>
+<polygon fill="#666666" stroke="#666666" points="508.71,-64.06 498.12,-64.1 506.42,-70.68 508.71,-64.06"/>
 </g>
 <!-- rej_risk&#45;&gt;store -->
 <g id="edge21" class="edge">
 <title>rej_risk&#45;&gt;store</title>
-<path fill="none" stroke="#666666" stroke-dasharray="1,5" d="M634.52,-227.73C660.01,-200.91 701.34,-148.1 673,-111.75 624.82,-49.95 576.93,-91.7 502,-68.75 500.05,-68.15 498.08,-67.54 496.1,-66.91"/>
-<polygon fill="#666666" stroke="#666666" points="496.7,-63.42 486.11,-63.66 494.53,-70.08 496.7,-63.42"/>
+<path fill="none" stroke="#666666" stroke-dasharray="1,5" d="M636.73,-227.45C661.97,-200.7 702.34,-148.56 675,-111.75 664.6,-97.75 577.33,-73.44 508.16,-56.01"/>
+<polygon fill="#666666" stroke="#666666" points="508.65,-52.52 498.1,-53.49 506.95,-59.31 508.65,-52.52"/>
 </g>
 </g>
 </svg>
