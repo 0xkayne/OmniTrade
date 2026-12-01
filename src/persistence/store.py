@@ -193,7 +193,12 @@ class PersistenceStore(ExecutionStoreMixin, CandleStoreMixin, TaskLockMixin, Sto
         try:
             if self._sqlite_path != Path(":memory:"):
                 handle = self._sqlite_path.resolve().with_suffix(".execution.lock").open("a")
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise BlockingIOError(
+                        exc.errno, "Another process is executing or recovering on this database"
+                    ) from exc
             yield
         finally:
             if handle:
