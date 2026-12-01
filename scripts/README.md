@@ -8,6 +8,7 @@
 | `render_diagrams.sh` | 把 `docs/assets/*.dot` 渲染为同名 `.svg`。`--check` 模式比对两者是否一致（已接进 `verify.sh` 的 `diagrams` 阶段），**禁止手工编辑 `.svg`**——它是生成物 | `./scripts/render_diagrams.sh` 或 `./scripts/render_diagrams.sh --check base-market-layer` |
 | `validate_skills.py` | 默认校验项目技能的 frontmatter、名称唯一性以及 `.agents/skills/`、`.claude/skills/` 两套相对链接；显式传入目录时仅校验该技能定义 | `uv run --locked python scripts/validate_skills.py` |
 | `chaos_test.py` | 默认以 dry-run 请求验证中断；为每个请求生成 UUID，终止实际订单子进程后调用 `omnitrade-quant onefill recover --intent-id ID --network testnet` 核对该请求，并检查 SQLite 与 JSONL 可读性 | `uv run --locked python scripts/chaos_test.py --iterations 10` |
+| `ledger_backup.py` | 备份共享执行账本、校验备份、由备份创建账本。`save` 用 SQLite 在线备份生成已校验的单文件快照；`create` 拒绝替换已存在的账本。账本路径取自运行配置，流程见[人工恢复与账本备份](../docs/user-guide/configuration/manual-recovery.md) | `uv run --locked python scripts/ledger_backup.py save BACKUP` |
 | `benchmark.py` | 测试网执行管线基准，默认 dry-run，采集各阶段耗时与实际结果 | `uv run --locked python scripts/benchmark.py run --mode dry-run --trials 20` |
 | `analyze_benchmark.py` | 离线读取原始记录，按实际日期、网络、样本数量和状态生成耗时图表 | `uv run --locked python scripts/analyze_benchmark.py <run-dir>` |
 

@@ -2,7 +2,7 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-10-04
+updated: 2026-12-02
 applies_to: Omnitrade CLI users
 ---
 
@@ -28,7 +28,8 @@ applies_to: Omnitrade CLI users
 | [CLI Reference](cli/index.md) | 当前全部命令、参数、输出和退出码 |
 | [配置](configuration/index.md) | 交易所、凭据、风险和策略配置文件 |
 | [交易所凭据](configuration/credentials.md) | Arcus、Hyperliquid、Binance 的凭据获取、配置和测试网验证 |
-| [风险控制](configuration/risk-controls.md) | 订单发送前的限制和人工恢复流程 |
+| [风险控制](configuration/risk-controls.md) | 订单发送前的限制 |
+| [人工恢复与账本备份](configuration/manual-recovery.md) | 阻断状态的核对与处置、进程互斥错误、执行账本的备份与由备份创建账本 |
 | [示例](examples/index.md) | 各功能的可运行示例 |
 | [DEX 测试网验证](examples/dex-testnet-validation.md) | 默认只读、显式限额交易、WS 与独立数据库恢复证据 |
 | [API](api/index.md) | `submit_intent_from_dict` 的用法与状态判定 |

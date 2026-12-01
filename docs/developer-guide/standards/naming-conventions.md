@@ -2,7 +2,7 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-10-06
+updated: 2026-12-02
 applies_to: 全项目的产品、功能和工具命名；src/ 下所有模块的公开类、类型别名和模块级函数
 ---
 
@@ -191,6 +191,7 @@ grep -rn --include='*.py' -E '^(class|[A-Za-z_]+ +=) ' src/ | grep -w '<新名�
 - `ExecutionInventory`：L2 库存与成本归属；`LegacyOrderInspection`：历史订单只读恢复请求。
 - `IntentLeg`：明确标的与数量的执行腿；`IntentResult`、`IntentLegResult`：公共执行事实。
 - `cancel_pending_intent`：L2 对尚未创建执行腿的待执行请求进行原子取消，保留已有库存归属。
+- `save_ledger_backup`、`create_ledger_from_backup`、`get_ledger_integrity`、`get_ledger_row_counts`：执行账本的一致性备份、校验及由备份创建账本，位于 `src/persistence/backup.py`；只读写 SQLite 文件，不构造领域对象。
 - `StrategyPosition`：策略可见的持仓视图；`StrategyRunner`：实盘长期循环。
 - `TradeLogService`：人工日志应用服务；`create_signal_preview`：监控使用的信号预览工厂。
 - `RESIDUAL_DUST`：正常现货退出后只有已确认不可交易余额的非阻断结果；不是零余额或全部成交。
