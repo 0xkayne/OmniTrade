@@ -1,0 +1,45 @@
+name: verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+      UV_LINK_MODE: copy
+      UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
+      TMPDIR: ${{ runner.temp }}
+      PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
+      RUFF_CACHE_DIR: ${{ runner.temp }}/ruff-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      # Diagram SVGs are rendered by graphviz and depend on font metrics,
+      # so the CI image pins both the graphviz package and the Liberation fonts.
+      - name: Install graphviz and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y graphviz fonts-liberation
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Sync locked dependencies
+        run: uv sync --locked --extra dev --group docs
+
+      - name: Run verification gates
+        run: ./scripts/verify.sh
