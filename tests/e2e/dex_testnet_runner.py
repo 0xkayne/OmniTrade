@@ -316,7 +316,9 @@ class _DexRun:
 
     async def connect(self, exchange):
         await exchange.connect()
-        if exchange.name == "arcus":
+        if exchange.name == "arcus" and exchange.has_credentials():
+            if not exchange.master_wallet_address:
+                raise _Blocked("master_wallet_address is required to verify the configured API key")
             registry = await exchange._request("GET", "/v1/apiKeys", params={"address": exchange.master_wallet_address})
             matched = [entry for entry in registry.get("apiKeys", []) if entry.get("apiKey") == exchange.api_key]
             if len(matched) != 1:
