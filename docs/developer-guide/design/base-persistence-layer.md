@@ -2,7 +2,7 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-10-04
+updated: 2026-12-02
 applies_to: src/persistence/
 ---
 
@@ -126,6 +126,8 @@ The resource key includes venue, network, configured public account identity, pr
 `StoreTransactionMixin` provides `store.transaction()` with `BEGIN IMMEDIATE`, nested savepoints and rollback on failure or cancellation. Public database operations use a reentrant coroutine lock, so an unrelated write on the same connection cannot commit a partial execution and readers cannot observe its intermediate state. Schema inspection and incremental migration share this transaction boundary, preventing simultaneous application startup from applying the same column migration twice. Existing CRUD calls commit normally; calls within an explicit transaction defer their commits to that scope.
 
 `execution_lock()` serializes submit/recover/cancel across processes using the same database; `task_lock(owner, task_id)` separately prevents duplicate L3 runners. These locks do not coordinate independent database copies or other machines that lack shared filesystem locking. Dry-run checks admission history without adding an admission.
+
+Both locks are `flock` files beside the database, so the operating system releases them when the holder exits, including after `kill -9`. When another process holds `execution_lock()`, the call raises `BlockingIOError` whose message says another process is executing or recovering. `tests/persistence/test_cross_process_locks.py` verifies exclusion between processes, release after a killed holder, and that exactly one of several racing processes acquires each lock. That evidence is for a local filesystem; behaviour on a network filesystem is not verified.
 
 Inventory JSON includes explicit venue/product metadata. Exposure queries include current managed inventory and retained dust at cost, excluding its historical filled legs; older JSON without these fields obtains them from the persisted leg context. This is a cost-basis fallback, not a live market valuation.
 
@@ -254,6 +256,12 @@ data-retention limit — both venues keep full history at coarser intervals:
 
 So a 5m strategy on Hyperliquid is bound to ~17 days of history. Deeper 5m must be accumulated over
 time; for long-horizon analysis use the coarser intervals (1h/4h/1d) as separate, never-mixed series.
+
+## Ledger backup
+
+A running ledger is a WAL-mode SQLite file: committed rows may still sit in the `-wal` sidecar, so copying the main file alone omits them. `src/persistence/backup.py` therefore uses SQLite's online backup, which reads one consistent snapshot while writers continue. `save_ledger_backup` writes a single-file copy (journal mode `DELETE`), verifies it with `PRAGMA integrity_check` and `PRAGMA foreign_key_check`, and returns the row count of each table. `get_ledger_integrity` and `get_ledger_row_counts` expose those checks, and `create_ledger_from_backup` verifies a backup before creating a ledger from it.
+
+Two invariants hold. A backup is never overwritten and a missing source is never created as an empty ledger. A ledger is never replaced: `create_ledger_from_backup` refuses a target, or its `-wal` or `-shm` file, that already exists, and both functions finish with an atomic no-overwrite link, so a file created at the destination in the meantime is not overwritten. The reason is that an older ledger hides orders sent after it was saved; the operator moves an old ledger aside deliberately. A block recorded in the backup, such as `ROLLED_BACK_FAILED`, is carried into the new ledger. The module only reads and writes SQLite files and builds no domain objects, as the persistence layer requires. `scripts/ledger_backup.py` is its command line, and the operator procedure is in [Manual recovery and ledger backup](../../user-guide/configuration/manual-recovery.md).
 
 ## Hard rule: persist before send
 
