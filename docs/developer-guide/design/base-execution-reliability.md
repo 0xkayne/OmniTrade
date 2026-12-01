@@ -90,6 +90,8 @@ Arcus 的可靠性边界还包括：`placeOrder`/`cancelOrder` 返回 `202` 时�
 
 离线验证入口：`uv run --locked pytest -m "not network"`。重点用例位于 `tests/coordinator/test_{intent_v2,protection,leg_orders,executor_reliability}.py`、`tests/exchange/test_order.py`、`tests/persistence/test_order_rows.py`，覆盖响应丢失、重复提交、挂起请求、撤单/成交竞态、部分补偿、重启、迁移和锁。
 
+进程级崩溃恢复位于 `tests/coordinator/fault_injection/`：工作进程在发单前、交易所受理后、本地确认前等检查点被 `os._exit` 硬杀，交易所状态由独立文件持有，新进程恢复后检查不重复下单、补偿方向正确、净敞口归零，以及未知结果进入阻断态。已确认全部成交的中断开仓按本节第 8 条被反向平仓，这一行为由该测试固定。
+
 `MetricsEmitter` 接收报价年龄、下单耗时、实际滑点、未知订单和补偿结果；`orders` 与 `order_sending`/`order_observed` 审计事件保留可重放证据。`omnitrade-quant onefill query ID --json` 可导出订单请求与快照。默认指标后端仍为 NoopMetrics，接入生产监控由装配层注入。
 
 上线前仍须执行：逐 venue testnet 的 IOC/FOK、客户端 ID 查询和手续费分页验收；在目标部署区域采集 P50/P95/P99；按品种校准价格、成本和 freshness 阈值；验证 NFS 文件锁；小额灰度及人工处置演练。离线 Mock 不能证明生产网络延迟、交易所撮合行为或真实滑点。
