@@ -25,6 +25,15 @@ cd "$(dirname "$0")/.."
 
 ASSETS=docs/assets
 DOT_BIN="${DOT_BIN:-dot}"
+# Text width depends on the installed fonts, so the .svg is only reproducible with fixed ones.
+if [ -z "${FONTCONFIG_FILE:-}" ]; then
+  if [ ! -f /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf ]; then
+    echo "找不到 Liberation Sans，图的字体无法固定，渲染结果会因机器而异。" >&2
+    echo "  Debian/Ubuntu: apt-get install fonts-liberation" >&2
+    exit 2
+  fi
+  export FONTCONFIG_FILE="$PWD/scripts/diagram-fonts.conf"
+fi
 CHECK_ONLY=0
 
 if [ "${1:-}" = "--check" ]; then

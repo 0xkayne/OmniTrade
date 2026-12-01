@@ -22,12 +22,18 @@ jobs:
     env:
       UV_PYTHON: ${{ matrix.python-version }}
       UV_LINK_MODE: copy
-      UV_CACHE_DIR: ${{ runner.temp }}/uv-cache
-      TMPDIR: ${{ runner.temp }}
-      PYTHONPYCACHEPREFIX: ${{ runner.temp }}/pycache
-      RUFF_CACHE_DIR: ${{ runner.temp }}/ruff-cache
     steps:
       - uses: actions/checkout@v4
+
+      # verify.sh defaults its scratch paths to /share/$USER, which hosted runners lack.
+      - name: Point scratch paths at the runner temp directory
+        run: |
+          {
+            echo "UV_CACHE_DIR=$RUNNER_TEMP/uv-cache"
+            echo "TMPDIR=$RUNNER_TEMP"
+            echo "PYTHONPYCACHEPREFIX=$RUNNER_TEMP/pycache"
+            echo "RUFF_CACHE_DIR=$RUNNER_TEMP/ruff-cache"
+          } >> "$GITHUB_ENV"
 
       # Diagram SVGs are rendered by graphviz and depend on font metrics,
       # so the CI image pins both the graphviz package and the Liberation fonts.
