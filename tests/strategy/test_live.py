@@ -333,3 +333,15 @@ async def test_real_kernel_roundtrip_and_restart_preserve_external_spot_balance(
         assert (await exchange.fetch_balance())["total"]["BTC"] == pytest.approx(2)
     finally:
         await orch.close()
+
+
+async def test_live_runner_accepts_only_explicit_spot_instruments(tmp_path):
+    store, orch, candles, config = await _env(tmp_path)
+    try:
+        perp = replace(_instrument(), market_type="perp")
+        with pytest.raises(ValueError, match="explicit spot instruments"):
+            StrategyRunner(orch, store, candles, [perp], config)
+        with pytest.raises(ValueError, match="explicit spot instruments"):
+            StrategyRunner(orch, store, candles, [], config)
+    finally:
+        await store.close()
