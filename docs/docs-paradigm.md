@@ -2,7 +2,7 @@
 status: current
 authority: normative
 owner: project maintainers
-updated: 2026-10-06
+updated: 2026-12-02
 applies_to: all files under docs/ and all AI-assisted project changes
 ---
 
@@ -108,7 +108,9 @@ docs/assets/
 2. **重新生成入口是 `scripts/render_diagrams.sh`**，`--check` 模式比对 `.svg` 是否与 `.dot`
    一致，已接进 `./scripts/verify.sh` 的 `diagrams` 阶段。这是
    `harness/meta-skills/README.md`「共享的验证共识」要求的落地：能自动生成的产物必须有
-   一个可执行的重新生成入口，否则若干次变更后会静默失真。
+   一个可执行的重新生成入口，否则若干次变更后会静默失真。渲染使用 `scripts/diagram-fonts.conf`
+   固定字体为 Liberation Sans（Debian/Ubuntu 的 `fonts-liberation` 包）：文字宽度决定节点宽度，
+   不固定字体时同一份 `.dot` 在不同机器上会渲染出不同的 `.svg`，`--check` 就会在 CI 上失败。
 3. **禁止手工编辑 `.svg`**，改动一律改 `.dot` 后重新生成。手工改过的 `.svg` 会在下一次
    重新生成时被覆盖，而覆盖前它看起来是对的。
 
