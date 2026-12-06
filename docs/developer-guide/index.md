@@ -2,7 +2,7 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-10-04
+updated: 2026-12-02
 applies_to: src/, config/, tests/ and AI-assisted development
 ---
 
@@ -125,6 +125,7 @@ Executor 和 Reconciler。它们共同遵守[产品与领域约束](design/sys-p
 | [编码规范](standards/code-standards.md) | 语言风格外包给 Google；本文只写本项目追加的四条原则 |
 | [代码目录结构规范](standards/directory-structure.md) | 目标目录层级、分层与依赖方向、各包收录规则、迁移顺序 |
 | [命名规范](standards/naming-conventions.md) | 大小写与单位后缀、模块词根所有权、角色后缀、易混名对照 |
+| [验收标准](standards/acceptance-criteria.md) | 证据等级 L0-L4，执行内核与四个应用的验收条件，声明“成熟”的规则 |
 
 ## `reference/` — 参考文档
 

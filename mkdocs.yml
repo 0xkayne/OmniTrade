@@ -138,6 +138,7 @@ nav:
           - Coding Conventions: developer-guide/standards/code-standards.md
           - Directory Structure: developer-guide/standards/directory-structure.md
           - Naming Conventions: developer-guide/standards/naming-conventions.md
+          - Acceptance Criteria: developer-guide/standards/acceptance-criteria.md
       - Harness:
           - developer-guide/harness/index.md
           - Skills:
