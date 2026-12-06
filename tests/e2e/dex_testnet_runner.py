@@ -867,7 +867,11 @@ class _DexRun:
             if not fill.filled_qty_base:
                 raise _Blocked("IOC was unfilled or rejected; trading permission is not proven")
             await self.flatten(exchange, instrument, owned)
-            await self.clean(exchange, instrument)
+            await self.clean(
+                exchange,
+                instrument,
+                allow_fee_dust=instrument.market_type == "spot",
+            )
             for order in owned:
                 await self.refresh(exchange, order)
                 if order.snapshot.filled_qty_base and (not order.snapshot.fills or order.snapshot.fee_usd is None):
