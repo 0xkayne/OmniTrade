@@ -320,6 +320,19 @@ async def test_tick_tiers_check_price_but_signature_keeps_base_tick(exchange, mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.asyncio
+async def test_default_good_til_time_exceeds_one_calendar_month(exchange, monkeypatch):
+    """Arcus rejects goodTilTime that is only 31 days ahead; the default must clear that bar."""
+    exchange._request = AsyncMock(return_value={"orderId": "new", "status": "ACK"})
+    now_ns = 1_700_000_000_000_000_000
+    monkeypatch.setattr("src.exchange.arcus.time.time_ns", lambda: now_ns)
+    await exchange.create_order("BTC-USD", "limit", "buy", 1e-8, 50000, {"timeInForce": "IOC"})
+    body = exchange._request.call_args.kwargs["json"]
+    good_til_us = int(body["goodTilTime"])
+    # 40 days is the shortest horizon observed to pass live testnet validation.
+    assert good_til_us - now_ns // 1000 >= 40 * 24 * 60 * 60 * 1_000_000
+
+
 async def test_set_leverage_uses_legacy_signature_and_verifies_readback(exchange, monkeypatch):
     monkeypatch.setattr("src.exchange.arcus.time.time_ns", lambda: 123)
     exchange._request = AsyncMock(side_effect=[{"status": "ACK"}, leverage(exchange)])

@@ -571,7 +571,10 @@ class ArcusExchange(BaseExchange):
         wire_tif = "GTT" if tif in ("GTC", "GTT") else tif
         # Arcus requires goodTilTime even for IOC/FOK. The signed g field is
         # nanoseconds; the REST body carries goodTilTime in microseconds.
-        good_til_us = int(options.get("goodTilTime", (timestamp + int(31 * 24 * 60 * 60 * 1e9)) // 1000))
+        # The API rejects values that are not strictly more than one calendar
+        # month ahead; 31 days is not enough (testnet returns 400). Use 62 days.
+        month_ns = 62 * 24 * 60 * 60 * 10**9
+        good_til_us = int(options.get("goodTilTime", (timestamp + month_ns) // 1000))
         payload = self._build_place_order_payload(
             address=str(self.master_wallet_address),
             account_index=self.account_index,
