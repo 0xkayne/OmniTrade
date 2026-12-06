@@ -248,14 +248,16 @@ async def test_synchronous_filled_submission_also_fetches_accounting(exchange):
     assert [call.args[0] for call in exchange._request.call_args_list] == ["POST", "GET", "GET"]
 
 
-async def test_accepted_order_keeps_identity_when_accounting_lookup_fails(exchange):
+@pytest.mark.asyncio
+async def test_accepted_order_keeps_identity_when_accounting_lookup_fails(exchange, monkeypatch):
     order = {"orderId": "accepted", "state": "FILLED", "filledSize": "0.01", "avgFillPrice": "50000"}
-    exchange._request = AsyncMock(side_effect=[order, ValueError("incomplete accounting response")])
+    exchange._request = AsyncMock(side_effect=[order] + [ValueError("incomplete accounting response")] * 8)
+    monkeypatch.setattr("src.exchange.arcus.asyncio.sleep", AsyncMock())
     request = OrderRequest("BTC-USD", "buy", 0.01, "limit", 50000, "client-1", "perp", "IOC")
     snapshot = await exchange.submit_order(request, exchange._market("BTC-USD"))
     assert snapshot.status == "unknown"
     assert snapshot.order_id == "accepted" and snapshot.filled_qty_native == 0.01
-    assert [call.args[0] for call in exchange._request.call_args_list] == ["POST", "GET"]
+    assert [call.args[0] for call in exchange._request.call_args_list] == ["POST"] + ["GET"] * 5
 
 
 async def test_terminal_order_with_missing_fills_remains_unconfirmed(exchange):
@@ -320,6 +322,71 @@ async def test_tick_tiers_check_price_but_signature_keeps_base_tick(exchange, mo
 
 
 @pytest.mark.asyncio
+async def test_fetch_order_falls_back_to_history_on_404(exchange):
+    from src.exchange.arcus import ArcusError
+
+    exchange._request = AsyncMock(
+        side_effect=[
+            ArcusError("request rejected", endpoint="/v1/order/missing", code="404"),
+            {
+                "orders": [
+                    {
+                        "orderId": "missing",
+                        "clientId": "client-1",
+                        "address": exchange.master_wallet_address,
+                        "accountIndex": 2,
+                        "marketDisplayName": "BTC-USD",
+                        "side": "BUY",
+                        "status": "CANCELED",
+                        "filledSize": "0",
+                        "price": "50000",
+                    }
+                ],
+                "total": 1,
+            },
+        ]
+    )
+    order = await exchange.fetch_order("missing", "BTC-USD")
+    assert order["id"] == "missing"
+    assert order["status"] == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_submit_order_retries_snapshot_before_unknown(exchange, monkeypatch):
+    from src.exchange.arcus import ArcusError
+    from src.exchange.order import OrderRequest, OrderSnapshot
+
+    request = OrderRequest("BTC-USD", "buy", 0.01, "limit", 50000, "client-1", "perp", "IOC")
+    filled = OrderSnapshot(
+        order_id="accepted",
+        status="closed",
+        filled_qty_base=0.01,
+        avg_price=50000,
+        fee_usd=None,
+        fees=[],
+        fills=[],
+        filled_qty_native=0.01,
+        filled_notional_quote=500.0,
+    )
+    monkeypatch.setattr(
+        "src.exchange.base.BaseExchange.submit_order",
+        AsyncMock(return_value=filled),
+    )
+    exchange.fetch_order_snapshot = AsyncMock(
+        side_effect=[ArcusError("request rejected", endpoint="/v1/order/accepted", code="404"), filled]
+    )
+    sleeps = []
+
+    async def _sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr("src.exchange.arcus.asyncio.sleep", _sleep)
+    snapshot = await exchange.submit_order(request, exchange._market("BTC-USD"))
+    assert snapshot.status == "closed"
+    assert snapshot.order_id == "accepted"
+    assert sleeps == [0.2]
+
+
 @pytest.mark.asyncio
 async def test_default_good_til_time_exceeds_one_calendar_month(exchange, monkeypatch):
     """Arcus rejects goodTilTime that is only 31 days ahead; the default must clear that bar."""

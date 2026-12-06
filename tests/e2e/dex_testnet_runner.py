@@ -244,9 +244,24 @@ class _DexRun:
                 raise _Blocked("order violates minimum notional")
             book = await self.book(exchange, instrument)
             mid = (float(book["bids"][0][0]) + float(book["asks"][0][0])) / 2
-            if not mid * 0.995 <= price <= mid * 1.005:
+            # Arcus reduce-only sells use mark×0.97 because testnet L2 bids are
+            # often not executable; keep the ordinary ±0.5% band for everything else.
+            arcus_mark_close = (
+                exchange.name == "arcus"
+                and bool((params or {}).get("reduceOnly"))
+                and side == "sell"
+                and instrument.market_type == "perp"
+            )
+            if arcus_mark_close:
+                position = await exchange.fetch_order_position(instrument)
+                mark = position.mark_price
+                if mark is None or not math.isfinite(float(mark)) or float(mark) <= 0:
+                    raise _Blocked("Arcus closing order requires a live mark price")
+                if not float(mark) * 0.965 <= price <= float(mark):
+                    raise _Blocked("Arcus closing price must stay within mark×0.965..mark")
+            elif not mid * 0.995 <= price <= mid * 1.005:
                 raise _Blocked("fresh quote moved outside the fixed 0.5% protection band")
-            if (params or {}).get("timeInForce") == "IOC":
+            if (params or {}).get("timeInForce") == "IOC" and not arcus_mark_close:
                 self.require_depth(book, side, amount, price)
             if instrument.market_type == "perp" and not (params or {}).get("reduceOnly"):
                 position = await exchange.fetch_order_position(instrument)
@@ -427,9 +442,31 @@ class _DexRun:
             return {"symbol": instrument.venue_symbol, "quantity": quantity, "baseline": baseline, "excluded": failures}
         raise _Blocked("no eligible empty market: " + json.dumps(failures[:8]))
 
-    def price(self, exchange, instrument, book, side, *, resting=False):
+    def price(self, exchange, instrument, book, side, *, resting=False, mark_price=None, closing=False):
         bid, ask = float(book["bids"][0][0]), float(book["asks"][0][0])
         mid = (bid + ask) / 2
+        # Arcus testnet L2 bids are frequently not executable for sells even when
+        # displayed depth looks ample. Live closes fill near mark*0.97; keep the
+        # ordinary ±0.5% band for opens, and only widen for Arcus reduce-only cleanup.
+        if (
+            closing
+            and not resting
+            and exchange.name == "arcus"
+            and side == "sell"
+            and mark_price is not None
+            and math.isfinite(float(mark_price))
+            and float(mark_price) > 0
+        ):
+            raw = float(mark_price) * 0.97
+            step = (
+                exchange.price_tick(instrument.venue_symbol, raw)
+                if hasattr(exchange, "price_tick")
+                else instrument.price_step
+            )
+            price = _rounded(raw, step, up=False)
+            if price > float(mark_price):
+                raise _Blocked("Arcus closing price must not exceed mark")
+            return price
         raw = (
             mid * (1 + (0.004 if resting else -0.004)) if side == "sell" else mid * (1 + (-0.004 if resting else 0.004))
         )
@@ -705,12 +742,15 @@ class _DexRun:
         quantity = _rounded(abs(signed), instrument.qty_step)
         if quantity <= 0:
             raise _Blocked(f"unsellable residual quantity: {signed}")
+        mark_price = None
+        if exchange.name == "arcus" and instrument.market_type == "perp":
+            mark_price = (await exchange.fetch_order_position(instrument)).mark_price
         closing = await self.new_order(
             exchange,
             instrument,
             side,
             quantity,
-            self.price(exchange, instrument, book, side),
+            self.price(exchange, instrument, book, side, mark_price=mark_price, closing=True),
             reduce_only=instrument.market_type == "perp",
         )
         owned.append(closing)
