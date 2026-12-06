@@ -2,7 +2,7 @@
 status: current
 authority: reference
 owner: project maintainers
-updated: 2026-10-04
+updated: 2026-12-02
 applies_to: src/, tests/, config/ and the four Omnitrade CLI applications
 ---
 
@@ -27,6 +27,10 @@ Omnitrade 的四个独立程序是 `omnitrade-arb`、`omnitrade-watch`、`omnitr
   退出 dust 单独保留，不阻断原任务，也不自动合并到下一轮库存。
 - 行情：`src/market/` 提供中性的 K 线、Bar 和时间上下文，缓存包含完整市场身份；
   历史无身份缓存只经显式映射导入，原表保留。
+- 账本维护：`scripts/ledger_backup.py` 生成经校验的一致性快照，只创建账本、不替换已有账本，
+  备份中的阻断状态原样保留。执行锁和任务锁的进程间互斥、持有者被杀后释放，已在本地文件系统上
+  用子进程测试验证；网络文件系统未验证。人工处置流程见
+  [人工恢复与账本备份](../../user-guide/configuration/manual-recovery.md)。
 
 四个 L3 模块独立存在于 `arbitrage`、`price_watch`、`trade_log`、`strategy`；目录与允许
 依赖边见[目录规范](../standards/directory-structure.md)。真实订单动作统一经过 `coordinator`。

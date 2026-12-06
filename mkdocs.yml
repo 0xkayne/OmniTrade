@@ -105,6 +105,7 @@ nav:
           - user-guide/configuration/index.md
           - Exchange Credentials: user-guide/configuration/credentials.md
           - Risk Controls: user-guide/configuration/risk-controls.md
+          - Manual Recovery and Ledger Backup: user-guide/configuration/manual-recovery.md
       - Examples:
           - user-guide/examples/index.md
           - DEX Testnet Validation: user-guide/examples/dex-testnet-validation.md
