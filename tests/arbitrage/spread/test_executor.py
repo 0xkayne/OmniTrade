@@ -92,6 +92,8 @@ async def test_happy_path_uses_one_l2_request_per_phase_and_no_second_order_ledg
     assert closed.status == "CLOSED"
     assert len(intents) == 2
     assert intents[0].owner == "arbitrage.spread"
+    assert intents[0].max_quote_age_ms == 5000.0
+    assert intents[1].max_quote_age_ms == 5000.0
     assert [leg.position_effect for leg in intents[1].legs] == ["close", "close"]
     assert [leg.side for leg in intents[1].legs] == ["sell", "buy"]
     assert [leg.quantity_native for leg in intents[1].legs] == [1, 1]

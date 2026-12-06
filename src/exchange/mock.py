@@ -84,11 +84,14 @@ class MockExchange(BaseExchange):
 
     # ---- Configuration methods for test code ----
 
-    def set_orderbook(self, symbol: str, bids: list, asks: list) -> None:
-        self._orderbooks[symbol] = {
+    def set_orderbook(self, symbol: str, bids: list, asks: list, *, timestamp: float | int | None = None) -> None:
+        book = {
             "bids": [[p, q] for p, q in bids],
             "asks": [[p, q] for p, q in asks],
         }
+        if timestamp is not None:
+            book["timestamp"] = timestamp
+        self._orderbooks[symbol] = book
 
     def set_ohlcv(self, symbol: str, candles: list) -> None:
         """Seed canned OHLCV candles: list of [ts, open, high, low, close, volume]."""

@@ -95,8 +95,12 @@ class QuoteFetcher:
         """
         from .quote import Quote
 
-        requested_at = time.time()
         ob = await exchange.fetch_orderbook(instrument.venue_symbol, depth)
+        # Stamp after the book returns so venue RTT is not counted as age before
+        # the snapshot exists. Batch funding/statistics enrichment in fetch_many
+        # can still age quotes; execution intents that cross venues may need a
+        # wider max_quote_age_ms.
+        fetched_at = time.time()
 
         bids = _parse_orderbook_side(ob.get("bids", []))
         asks = _parse_orderbook_side(ob.get("asks", []))
@@ -118,10 +122,19 @@ class QuoteFetcher:
         else:
             mid_price = 0.0
 
+        exchange_at = None
+        if ob.get("timestamp") is not None:
+            # Adapters expose exchange timestamps in milliseconds. Values that
+            # are clearly microseconds (seen on Arcus L2) are scaled down.
+            raw_ts = float(ob["timestamp"])
+            if raw_ts > 1e14:
+                raw_ts /= 1000.0
+            exchange_at = raw_ts / 1000.0
+
         return Quote(
             instrument=instrument,
-            fetched_at=requested_at,
-            exchange_at=float(ob["timestamp"]) / 1000 if ob.get("timestamp") else None,
+            fetched_at=fetched_at,
+            exchange_at=exchange_at,
             sequence_id=str(ob["nonce"]) if ob.get("nonce") is not None else None,
             bid_price=bid_price,
             bid_size=bid_size,

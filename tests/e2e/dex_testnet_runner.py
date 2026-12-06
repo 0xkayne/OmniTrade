@@ -365,7 +365,7 @@ class _DexRun:
             raise _Blocked("insufficient depth inside the protected limit")
         return available
 
-    async def clean(self, exchange, instrument):
+    async def clean(self, exchange, instrument, *, allow_fee_dust=False):
         orders = await exchange.fetch_open_orders(instrument.venue_symbol, params=exchange.account_params(instrument))
         if not isinstance(orders, list) or orders:
             raise _Blocked("selected market has existing or unverified open orders")
@@ -386,7 +386,12 @@ class _DexRun:
         if not isinstance(balance.get("total"), dict) or not balance["total"]:
             raise _Blocked("spot balance response is incomplete")
         total = float(balance["total"].get(instrument.base.symbol, 0))
-        if not math.isfinite(total) or total != 0:
+        if not math.isfinite(total):
+            raise _Blocked("selected spot asset has an existing holding")
+        if total != 0:
+            # Final account checks may keep confirmed fee dust below the lot size.
+            if allow_fee_dust and 0 < total < instrument.qty_step:
+                return {"base_balance": total, "fee_dust": True}
             raise _Blocked("selected spot asset has an existing holding")
         return {"base_balance": total}
 
@@ -749,6 +754,23 @@ class _DexRun:
         side = "sell" if signed > 0 else "buy"
         quantity = _rounded(abs(signed), instrument.qty_step)
         if quantity <= 0:
+            # Spot fees paid in base can leave confirmed dust below the lot size.
+            # That residual is owned evidence, not an open that must be force-sold.
+            if instrument.market_type == "spot" and 0 < abs(signed) < instrument.qty_step:
+                balance = await exchange.fetch_balance(exchange.account_params(instrument))
+                total = float((balance.get("total") or {}).get(instrument.base.symbol, 0) or 0)
+                if not math.isfinite(total):
+                    raise _Blocked("spot dust balance response is incomplete")
+                if total > instrument.qty_step:
+                    raise _Blocked("spot residual exceeds lot size but could not be rounded for cleanup")
+                if abs(total - abs(signed)) > max(abs(signed), instrument.qty_step) * 0.25 + 1e-12:
+                    raise _Blocked("spot dust on venue does not match this run's fee-adjusted residual")
+                self.record(
+                    f"{exchange.name}.{instrument.venue_symbol}.fee_dust",
+                    "PASS",
+                    {"residual_base": abs(signed), "venue_balance": total, "qty_step": instrument.qty_step},
+                )
+                return
             raise _Blocked(f"unsellable residual quantity: {signed}")
         mark_price = None
         if exchange.name == "arcus" and instrument.market_type == "perp":
@@ -775,7 +797,10 @@ class _DexRun:
         start = len(self.orders)
         try:
             book = await self.book(exchange, instrument)
-            quantity = self.quantity(instrument, self.price(exchange, instrument, book, "buy"))
+            # Size from mid only — requiring a buy-side cross here blocks sell
+            # roundtrips whenever the book is wider than the ±0.5% band.
+            bid, ask = float(book["bids"][0][0]), float(book["asks"][0][0])
+            quantity = self.quantity(instrument, (bid + ask) / 2)
             # Spot resting orders buy only: never offer existing inventory.
             resting = await self.new_order(
                 exchange,
@@ -1006,7 +1031,9 @@ class _DexRun:
         for (venue, _), instrument in self.selected.items():
             await self.check(
                 f"{venue}.{instrument.venue_symbol}.final_account",
-                lambda ex=self.exchanges[venue], inst=instrument: self.clean(ex, inst),
+                lambda ex=self.exchanges[venue], inst=instrument: self.clean(
+                    ex, inst, allow_fee_dust=inst.market_type == "spot"
+                ),
             )
 
     async def readback(self):
