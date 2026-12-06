@@ -223,3 +223,36 @@ async def test_account_websocket_survives_idle_timeout_on_python310(tmp_path):
         await runner.watch_account(exchange, instrument, "orders")
     assert runner.ws_events[("arcus", "BTC-USD", "orders")] == [{"id": "synthetic-order"}]
     assert not runner.checks
+
+
+async def test_arcus_connect_without_credentials_is_read_only_and_skips_key_registry(tmp_path):
+    runner = _DexRun(tmp_path)
+    exchange = SimpleNamespace(
+        name="arcus",
+        connect=AsyncMock(),
+        list_markets=AsyncMock(return_value=[object(), object()]),
+        has_credentials=lambda: False,
+        _request=AsyncMock(side_effect=AssertionError("the key registry needs a master wallet address")),
+    )
+
+    result = await runner.connect(exchange)
+
+    assert result == {"markets": 2, "credentials_configured": False}
+    exchange._request.assert_not_awaited()
+
+
+async def test_arcus_credentials_without_a_master_wallet_are_blocked_not_a_crash(tmp_path):
+    runner = _DexRun(tmp_path)
+    exchange = SimpleNamespace(
+        name="arcus",
+        connect=AsyncMock(),
+        list_markets=AsyncMock(),
+        has_credentials=lambda: True,
+        master_wallet_address=None,
+        _request=AsyncMock(),
+    )
+
+    with pytest.raises(_Blocked, match="master_wallet_address is required"):
+        await runner.connect(exchange)
+
+    exchange._request.assert_not_awaited()
