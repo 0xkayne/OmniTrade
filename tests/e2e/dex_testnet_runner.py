@@ -879,6 +879,11 @@ class _DexRun:
         instruments = [self.selected.get((venue, "perp")) for venue in ("arcus", "hyperliquid")]
         if any(item is None for item in instruments):
             raise _Blocked("no common eligible perpetual pair")
+        hl_account = await self.exchanges["hyperliquid"].fetch_order_account(instruments[1])
+        if hl_account.margin_mode == "unified":
+            raise NotImplementedError(
+                "Hyperliquid unified accounts are unsupported for Coordinator perpetual pair canary"
+            )
         if instruments[0].base != instruments[1].base:
             # Independent baselines may pick different majors (e.g. Arcus ETH vs HL BTC).
             # Re-select both venues onto the first shared BTC/ETH that is still flat and tradable.
