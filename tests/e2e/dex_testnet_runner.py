@@ -794,7 +794,30 @@ class _DexRun:
         )
         owned.append(closing)
         await self.terminal(exchange, closing)
-        if closing.snapshot.filled_qty_base is None or abs(closing.snapshot.filled_qty_base - abs(signed)) > 1e-12:
+        filled = closing.snapshot.filled_qty_base
+        if filled is None:
+            raise _Blocked("cleanup is incomplete; remaining exposure must be investigated")
+        leftover = abs(signed) - filled
+        if abs(leftover) <= 1e-12:
+            return
+        # Spot sell quantity is floored to qty_step after base-fee deduction, so a
+        # confirmed residual below the lot size is fee dust — not incomplete cleanup.
+        if instrument.market_type == "spot" and 0 < leftover < instrument.qty_step:
+            balance = await exchange.fetch_balance(exchange.account_params(instrument))
+            total = float((balance.get("total") or {}).get(instrument.base.symbol, 0) or 0)
+            if not math.isfinite(total):
+                raise _Blocked("spot dust balance response is incomplete")
+            if total > instrument.qty_step:
+                raise _Blocked("spot residual exceeds lot size but could not be rounded for cleanup")
+            if abs(total - leftover) > max(leftover, instrument.qty_step) * 0.25 + 1e-12:
+                raise _Blocked("spot dust on venue does not match this run's fee-adjusted residual")
+            self.record(
+                f"{exchange.name}.{instrument.venue_symbol}.fee_dust",
+                "PASS",
+                {"residual_base": leftover, "venue_balance": total, "qty_step": instrument.qty_step},
+            )
+            return
+        if abs(leftover) > 1e-12:
             raise _Blocked("cleanup is incomplete; remaining exposure must be investigated")
 
     async def lifecycle(self, exchange, instrument, side):
