@@ -19,7 +19,7 @@ Canary。Binance 的验证入口见 [CLI Reference](../cli/index.md#omnitrade-qu
 
 按[凭据指南](../configuration/credentials.md)配置 `config/secrets.testnet.yaml`，保留
 `network: "testnet"`。只读账户查询使用主账户地址；交易场景还需要在同网络获得授权的
-独立 API 签名密钥。账户余额、持仓或账户 WS 订阅成功不证明签名有效或拥有交易权限。
+独立 API 签名密钥。账户余额、持仓或账户 WS 订阅成功不证明签名有效或拥有交易权限。Hyperliquid 交易还要求 API Wallet 已在**同一测试网**注册；未注册时下单会返回 `User or API Wallet ... does not exist`，只读检查仍可能通过。
 
 套件固定加载 Arcus / Hyperliquid 测试网配置，检查 REST / WS 主机和 Hyperliquid 测试网
 签名域，不回落到主网。先在项目根目录执行只读验证：

@@ -849,7 +849,15 @@ class _DexRun:
         quantity = _rounded(max(quantities), _common_step(*(item.qty_step for item in instruments)), up=True)
         result = None
         try:
-            result = await TestnetCanary(self.exchanges, self.store, timeout_seconds=60).run(
+            from src.cli.bootstrap import build_orchestrator
+
+            orchestrator = await build_orchestrator(
+                _exchanges=self.exchanges,
+                _store=self.store,
+                target_network=NetworkType.TESTNET,
+                use_websocket=False,
+            )
+            result = await TestnetCanary(self.exchanges, self.store, orchestrator=orchestrator, timeout_seconds=60).run(
                 CanaryRequest(
                     instruments[0].base.symbol,
                     "arcus",
