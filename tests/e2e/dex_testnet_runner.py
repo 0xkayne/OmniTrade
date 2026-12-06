@@ -244,9 +244,29 @@ class _DexRun:
                 raise _Blocked("order violates minimum notional")
             book = await self.book(exchange, instrument)
             mid = (float(book["bids"][0][0]) + float(book["asks"][0][0])) / 2
-            if not mid * 0.995 <= price <= mid * 1.005:
+            # Arcus testnet L2 is often not executable within ±0.5% of mid.
+            # IOC sells (open or close) use mark×0.97; reduce-only IOC buys that
+            # flatten shorts use mark×1.03. Keep the ordinary band elsewhere.
+            arcus_mark_ioc = (
+                exchange.name == "arcus"
+                and instrument.market_type == "perp"
+                and (params or {}).get("timeInForce") == "IOC"
+                and (side == "sell" or (side == "buy" and (params or {}).get("reduceOnly")))
+            )
+            if arcus_mark_ioc:
+                position = await exchange.fetch_order_position(instrument)
+                mark = position.mark_price
+                if mark is None or not math.isfinite(float(mark)) or float(mark) <= 0:
+                    raise _Blocked("Arcus mark-priced order requires a live mark price")
+                mark = float(mark)
+                if side == "sell":
+                    if not mark * 0.965 <= price <= mark:
+                        raise _Blocked("Arcus sell price must stay within mark×0.965..mark")
+                elif not mark <= price <= mark * 1.035:
+                    raise _Blocked("Arcus closing buy price must stay within mark..mark×1.035")
+            elif not mid * 0.995 <= price <= mid * 1.005:
                 raise _Blocked("fresh quote moved outside the fixed 0.5% protection band")
-            if (params or {}).get("timeInForce") == "IOC":
+            if (params or {}).get("timeInForce") == "IOC" and not arcus_mark_ioc:
                 self.require_depth(book, side, amount, price)
             if instrument.market_type == "perp" and not (params or {}).get("reduceOnly"):
                 position = await exchange.fetch_order_position(instrument)
@@ -350,7 +370,7 @@ class _DexRun:
             raise _Blocked("insufficient depth inside the protected limit")
         return available
 
-    async def clean(self, exchange, instrument):
+    async def clean(self, exchange, instrument, *, allow_fee_dust=False):
         orders = await exchange.fetch_open_orders(instrument.venue_symbol, params=exchange.account_params(instrument))
         if not isinstance(orders, list) or orders:
             raise _Blocked("selected market has existing or unverified open orders")
@@ -371,7 +391,12 @@ class _DexRun:
         if not isinstance(balance.get("total"), dict) or not balance["total"]:
             raise _Blocked("spot balance response is incomplete")
         total = float(balance["total"].get(instrument.base.symbol, 0))
-        if not math.isfinite(total) or total != 0:
+        if not math.isfinite(total):
+            raise _Blocked("selected spot asset has an existing holding")
+        if total != 0:
+            # Final account checks may keep confirmed fee dust below the lot size.
+            if allow_fee_dust and 0 < total < instrument.qty_step:
+                return {"base_balance": total, "fee_dust": True}
             raise _Blocked("selected spot asset has an existing holding")
         return {"base_balance": total}
 
@@ -406,11 +431,19 @@ class _DexRun:
             try:
                 baseline = await self.clean(exchange, instrument)
                 book = await self.book(exchange, instrument)
+                mark_price = None
+                if exchange.name == "arcus" and market_type == "perp":
+                    mark_price = (await exchange.fetch_order_position(instrument)).mark_price
                 price = self.price(exchange, instrument, book, "buy")
                 quantity = self.quantity(instrument, price)
                 if instrument.quote_notional(quantity, price) > self.budget.maximum_order:
                     raise _Blocked("minimum order exceeds the per-order budget")
-                bid_depth = self.require_depth(book, "sell", quantity, self.price(exchange, instrument, book, "sell"))
+                sell_price = self.price(exchange, instrument, book, "sell", mark_price=mark_price, closing=True)
+                bid_depth = (
+                    quantity
+                    if exchange.name == "arcus" and market_type == "perp"
+                    else self.require_depth(book, "sell", quantity, sell_price)
+                )
                 ask_depth = self.require_depth(book, "buy", quantity, price)
             except Exception as exc:
                 failures.append(
@@ -427,9 +460,35 @@ class _DexRun:
             return {"symbol": instrument.venue_symbol, "quantity": quantity, "baseline": baseline, "excluded": failures}
         raise _Blocked("no eligible empty market: " + json.dumps(failures[:8]))
 
-    def price(self, exchange, instrument, book, side, *, resting=False):
+    def price(self, exchange, instrument, book, side, *, resting=False, mark_price=None, closing=False):
         bid, ask = float(book["bids"][0][0]), float(book["asks"][0][0])
         mid = (bid + ask) / 2
+        # Arcus testnet L2 is frequently not executable within ±0.5% of mid.
+        # Live IOC sells fill near mark*0.97; closing buys that flatten shorts
+        # use mark*1.03. Keep the ordinary band for resting orders and other venues.
+        if (
+            closing
+            and not resting
+            and exchange.name == "arcus"
+            and mark_price is not None
+            and math.isfinite(float(mark_price))
+            and float(mark_price) > 0
+        ):
+            step = (
+                exchange.price_tick(instrument.venue_symbol, float(mark_price))
+                if hasattr(exchange, "price_tick")
+                else instrument.price_step
+            )
+            if side == "sell":
+                price = _rounded(float(mark_price) * 0.97, step, up=False)
+                if price > float(mark_price):
+                    raise _Blocked("Arcus sell price must not exceed mark")
+                return price
+            if side == "buy":
+                price = _rounded(float(mark_price) * 1.03, step, up=True)
+                if price < float(mark_price):
+                    raise _Blocked("Arcus closing buy price must not be below mark")
+                return price
         raw = (
             mid * (1 + (0.004 if resting else -0.004)) if side == "sell" else mid * (1 + (-0.004 if resting else 0.004))
         )
@@ -704,18 +763,61 @@ class _DexRun:
         side = "sell" if signed > 0 else "buy"
         quantity = _rounded(abs(signed), instrument.qty_step)
         if quantity <= 0:
+            # Spot fees paid in base can leave confirmed dust below the lot size.
+            # That residual is owned evidence, not an open that must be force-sold.
+            if instrument.market_type == "spot" and 0 < abs(signed) < instrument.qty_step:
+                balance = await exchange.fetch_balance(exchange.account_params(instrument))
+                total = float((balance.get("total") or {}).get(instrument.base.symbol, 0) or 0)
+                if not math.isfinite(total):
+                    raise _Blocked("spot dust balance response is incomplete")
+                if total > instrument.qty_step:
+                    raise _Blocked("spot residual exceeds lot size but could not be rounded for cleanup")
+                if abs(total - abs(signed)) > max(abs(signed), instrument.qty_step) * 0.25 + 1e-12:
+                    raise _Blocked("spot dust on venue does not match this run's fee-adjusted residual")
+                self.record(
+                    f"{exchange.name}.{instrument.venue_symbol}.fee_dust",
+                    "PASS",
+                    {"residual_base": abs(signed), "venue_balance": total, "qty_step": instrument.qty_step},
+                )
+                return
             raise _Blocked(f"unsellable residual quantity: {signed}")
+        mark_price = None
+        if exchange.name == "arcus" and instrument.market_type == "perp":
+            mark_price = (await exchange.fetch_order_position(instrument)).mark_price
         closing = await self.new_order(
             exchange,
             instrument,
             side,
             quantity,
-            self.price(exchange, instrument, book, side),
+            self.price(exchange, instrument, book, side, mark_price=mark_price, closing=True),
             reduce_only=instrument.market_type == "perp",
         )
         owned.append(closing)
         await self.terminal(exchange, closing)
-        if closing.snapshot.filled_qty_base is None or abs(closing.snapshot.filled_qty_base - abs(signed)) > 1e-12:
+        filled = closing.snapshot.filled_qty_base
+        if filled is None:
+            raise _Blocked("cleanup is incomplete; remaining exposure must be investigated")
+        leftover = abs(signed) - filled
+        if abs(leftover) <= 1e-12:
+            return
+        # Spot sell quantity is floored to qty_step after base-fee deduction, so a
+        # confirmed residual below the lot size is fee dust — not incomplete cleanup.
+        if instrument.market_type == "spot" and 0 < leftover < instrument.qty_step:
+            balance = await exchange.fetch_balance(exchange.account_params(instrument))
+            total = float((balance.get("total") or {}).get(instrument.base.symbol, 0) or 0)
+            if not math.isfinite(total):
+                raise _Blocked("spot dust balance response is incomplete")
+            if total > instrument.qty_step:
+                raise _Blocked("spot residual exceeds lot size but could not be rounded for cleanup")
+            if abs(total - leftover) > max(leftover, instrument.qty_step) * 0.25 + 1e-12:
+                raise _Blocked("spot dust on venue does not match this run's fee-adjusted residual")
+            self.record(
+                f"{exchange.name}.{instrument.venue_symbol}.fee_dust",
+                "PASS",
+                {"residual_base": leftover, "venue_balance": total, "qty_step": instrument.qty_step},
+            )
+            return
+        if abs(leftover) > 1e-12:
             raise _Blocked("cleanup is incomplete; remaining exposure must be investigated")
 
     async def lifecycle(self, exchange, instrument, side):
@@ -727,7 +829,10 @@ class _DexRun:
         start = len(self.orders)
         try:
             book = await self.book(exchange, instrument)
-            quantity = self.quantity(instrument, self.price(exchange, instrument, book, "buy"))
+            # Size from mid only — requiring a buy-side cross here blocks sell
+            # roundtrips whenever the book is wider than the ±0.5% band.
+            bid, ask = float(book["bids"][0][0]), float(book["asks"][0][0])
+            quantity = self.quantity(instrument, (bid + ask) / 2)
             # Spot resting orders buy only: never offer existing inventory.
             resting = await self.new_order(
                 exchange,
@@ -751,7 +856,10 @@ class _DexRun:
                 await self.flatten(exchange, instrument, owned)
                 raise _Blocked("resting order filled during cancellation; cleaned and stopped this scenario")
             book = await self.book(exchange, instrument)
-            price = self.price(exchange, instrument, book, side)
+            mark_price = None
+            if exchange.name == "arcus" and instrument.market_type == "perp" and side == "sell":
+                mark_price = (await exchange.fetch_order_position(instrument)).mark_price
+            price = self.price(exchange, instrument, book, side, mark_price=mark_price, closing=side == "sell")
             quantity = self.quantity(instrument, price)
             opening = await self.new_order(exchange, instrument, side, quantity, price)
             owned.append(opening)
@@ -759,7 +867,11 @@ class _DexRun:
             if not fill.filled_qty_base:
                 raise _Blocked("IOC was unfilled or rejected; trading permission is not proven")
             await self.flatten(exchange, instrument, owned)
-            await self.clean(exchange, instrument)
+            await self.clean(
+                exchange,
+                instrument,
+                allow_fee_dust=instrument.market_type == "spot",
+            )
             for order in owned:
                 await self.refresh(exchange, order)
                 if order.snapshot.filled_qty_base and (not order.snapshot.fills or order.snapshot.fee_usd is None):
@@ -777,7 +889,11 @@ class _DexRun:
             owned = list(self.orders[start:])
             try:
                 await self.flatten(exchange, instrument, owned)
-                await self.clean(exchange, instrument)
+                await self.clean(
+                    exchange,
+                    instrument,
+                    allow_fee_dust=instrument.market_type == "spot",
+                )
             except asyncio.CancelledError:
                 self.halted = True
                 self.record(
@@ -797,8 +913,63 @@ class _DexRun:
         if self.halted:
             raise _Blocked("prior scenario left unresolved execution")
         instruments = [self.selected.get((venue, "perp")) for venue in ("arcus", "hyperliquid")]
-        if any(item is None for item in instruments) or instruments[0].base != instruments[1].base:
+        if any(item is None for item in instruments):
             raise _Blocked("no common eligible perpetual pair")
+        hl = self.exchanges["hyperliquid"]
+        if hasattr(hl, "fetch_order_account"):
+            hl_account = await hl.fetch_order_account(instruments[1])
+            if getattr(hl_account, "margin_mode", None) == "unified":
+                raise NotImplementedError(
+                    "Hyperliquid unified accounts are unsupported for Coordinator perpetual pair canary"
+                )
+        if instruments[0].base != instruments[1].base:
+            # Independent baselines may pick different majors (e.g. Arcus ETH vs HL BTC).
+            # Re-select both venues onto the first shared BTC/ETH that is still flat and tradable.
+            aligned = None
+            for base in ("BTC", "ETH"):
+                try:
+                    picked = []
+                    for venue in ("arcus", "hyperliquid"):
+                        exchange = self.exchanges[venue]
+                        candidate = next(
+                            (
+                                item
+                                for item in self.markets[venue]
+                                if item.market_type == "perp"
+                                and item.base.symbol == base
+                                and item.listing_status == "trading"
+                                and not item.is_inverse
+                                and item.contract_size == 1
+                            ),
+                            None,
+                        )
+                        if candidate is None:
+                            raise _Blocked(f"{venue} has no {base} perpetual")
+                        await self.clean(exchange, candidate)
+                        book = await self.book(exchange, candidate)
+                        mark_price = None
+                        if venue == "arcus":
+                            mark_price = (await exchange.fetch_order_position(candidate)).mark_price
+                        buy_price = self.price(exchange, candidate, book, "buy")
+                        quantity = self.quantity(candidate, buy_price)
+                        if candidate.quote_notional(quantity, buy_price) > self.budget.maximum_order:
+                            raise _Blocked("minimum order exceeds the per-order budget")
+                        if venue != "arcus":
+                            self.require_depth(book, "buy", quantity, buy_price)
+                            self.require_depth(book, "sell", quantity, self.price(exchange, candidate, book, "sell"))
+                        else:
+                            self.require_depth(book, "buy", quantity, buy_price)
+                            self.price(exchange, candidate, book, "sell", mark_price=mark_price, closing=True)
+                        picked.append(candidate)
+                    aligned = picked
+                    break
+                except Exception:
+                    continue
+            if aligned is None:
+                raise _Blocked("no common eligible perpetual pair")
+            for venue, instrument in zip(("arcus", "hyperliquid"), aligned, strict=True):
+                self.selected[(venue, "perp")] = instrument
+            instruments = aligned
         self.budget.require_cleanup_reserve(2)
         quantities = []
         for instrument in instruments:
@@ -809,7 +980,15 @@ class _DexRun:
         quantity = _rounded(max(quantities), _common_step(*(item.qty_step for item in instruments)), up=True)
         result = None
         try:
-            result = await TestnetCanary(self.exchanges, self.store, timeout_seconds=60).run(
+            from src.cli.bootstrap import build_orchestrator
+
+            orchestrator = await build_orchestrator(
+                _exchanges=self.exchanges,
+                _store=self.store,
+                target_network=NetworkType.TESTNET,
+                use_websocket=False,
+            )
+            result = await TestnetCanary(self.exchanges, self.store, orchestrator=orchestrator, timeout_seconds=60).run(
                 CanaryRequest(
                     instruments[0].base.symbol,
                     "arcus",
@@ -899,7 +1078,9 @@ class _DexRun:
         for (venue, _), instrument in self.selected.items():
             await self.check(
                 f"{venue}.{instrument.venue_symbol}.final_account",
-                lambda ex=self.exchanges[venue], inst=instrument: self.clean(ex, inst),
+                lambda ex=self.exchanges[venue], inst=instrument: self.clean(
+                    ex, inst, allow_fee_dust=inst.market_type == "spot"
+                ),
             )
 
     async def readback(self):

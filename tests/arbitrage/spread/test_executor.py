@@ -92,6 +92,8 @@ async def test_happy_path_uses_one_l2_request_per_phase_and_no_second_order_ledg
     assert closed.status == "CLOSED"
     assert len(intents) == 2
     assert intents[0].owner == "arbitrage.spread"
+    assert intents[0].max_quote_age_ms == 5000.0
+    assert intents[1].max_quote_age_ms == 5000.0
     assert [leg.position_effect for leg in intents[1].legs] == ["close", "close"]
     assert [leg.side for leg in intents[1].legs] == ["sell", "buy"]
     assert [leg.quantity_native for leg in intents[1].legs] == [1, 1]
@@ -103,6 +105,27 @@ async def test_happy_path_uses_one_l2_request_per_phase_and_no_second_order_ledg
 
 
 @pytest.mark.asyncio
+@pytest.mark.asyncio
+async def test_rejected_open_preserves_validation_failure_detail(arb_store):
+    executor, intents, _ = _executor(arb_store)
+
+    async def reject(intent):
+        intents.append(intent)
+        return {
+            "status": "REJECTED",
+            "reason": "Validation failed",
+            "validation_failures": [
+                {"venue": "hyperliquid", "reason": "requires a standard one-way, single-asset account"}
+            ],
+            "legs": [],
+        }
+
+    executor.orchestrator.submit = reject
+    result = await executor.open_cycle(_cycle(), buy_price=100, sell_price=101)
+    assert result.status == "REJECTED"
+    assert "single-asset" in (result.error or "")
+
+
 async def test_incomplete_open_compensated_by_l2_does_not_top_up_or_open(arb_store):
     executor, intents, _ = _executor(arb_store, ["ROLLED_BACK"])
     result = await executor.open_cycle(_cycle(), buy_price=100, sell_price=101)

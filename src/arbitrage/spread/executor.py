@@ -226,6 +226,9 @@ class HedgedExecutor:
                     leg_id="a" if index == 0 else "b",
                 )
             )
+        # Testnet canary crosses two venues plus funding/statistics enrichment;
+        # the default 1000ms quote window is too tight for that round trip.
+        max_quote_age_ms = 5000.0 if self.execution_mode == "testnet" else 1000.0
         return Intent.from_legs(
             legs,
             owner="arbitrage.spread",
@@ -235,6 +238,7 @@ class HedgedExecutor:
             execute_timeout_seconds=self.timeout_seconds,
             max_slippage_pct=0.5,
             compensation_slippage_pct=0.5,
+            max_quote_age_ms=max_quote_age_ms,
         )
 
     async def _apply_result(self, cycle, result, *, closing, save=True):
@@ -277,6 +281,13 @@ class HedgedExecutor:
         )
         status = result.get("status")
         reason = result.get("reason") or "; ".join(leg.error for leg in legs if leg.error) or None
+        failures = result.get("validation_failures") or []
+        if failures:
+            detail = "; ".join(
+                f"{item.get('venue')}: {item.get('reason')}" for item in failures if isinstance(item, dict)
+            )
+            if detail:
+                reason = f"{reason}: {detail}" if reason else detail
         if uncertain:
             business_status, reason = "recovery", "owned quantities remain unresolved"
         elif status == "ALL_FILLED":

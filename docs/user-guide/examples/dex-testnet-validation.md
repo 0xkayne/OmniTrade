@@ -19,7 +19,7 @@ Canary。Binance 的验证入口见 [CLI Reference](../cli/index.md#omnitrade-qu
 
 按[凭据指南](../configuration/credentials.md)配置 `config/secrets.testnet.yaml`，保留
 `network: "testnet"`。只读账户查询使用主账户地址；交易场景还需要在同网络获得授权的
-独立 API 签名密钥。账户余额、持仓或账户 WS 订阅成功不证明签名有效或拥有交易权限。
+独立 API 签名密钥。账户余额、持仓或账户 WS 订阅成功不证明签名有效或拥有交易权限。Hyperliquid 交易还要求 API Wallet 已在**同一测试网**注册；未注册时下单会返回 `User or API Wallet ... does not exist`，只读检查仍可能通过。
 
 套件固定加载 Arcus / Hyperliquid 测试网配置，检查 REST / WS 主机和 Hyperliquid 测试网
 签名域，不回落到主网。先在项目根目录执行只读验证：
@@ -75,6 +75,15 @@ Canary 实际限价先取中价 ±0.4%，为发送前再次校验预留 0.1 个�
 最大允许区间仍为 ±0.5%，行情变化超出该区间时拒绝发送。
 IOC 发单前还要求保护区间内有足够深度。未满足价格、数量精度或预算条件时，不能为了完成
 测试而放大数量、改市价或无限重试。
+
+Arcus 测试网的 L2 买盘深度经常不可成交：按盘口买一价的 reduce-only IOC 卖单会
+`IOC_UNFILLED`，而按持仓 mark×0.97 的限价可以成交。因此套件在 **Arcus 永续 IOC 卖单**（开空与平多）时使用 mark×0.97；买单、挂单与其它 venue 仍保持盘口中价 ±0.5%。数量按 mid 估算，不要求买单侧先能穿过盘口。这是测试网证据路径的例外，不是生产协调器放宽滑点。pair canary 会在两所基线选中不同标的时，重选共享的 BTC/ETH 永续；testnet canary Intent 使用 5000ms 行情窗口，以覆盖双所 enrichment。
+
+Hyperliquid 现货若以 base 支付手续费，净持仓可能低于 `qty_step`。套件把这种**已确认手续费粉尘**记为 `fee_dust` 证据并允许终态账户保留，不再为强平粉尘而 halt。
+
+双腿 Canary 走共享 L2 协调器。Hyperliquid **unified** 账户模式不满足协调器永续执行的
+`one-way + single-asset` 账户校验；套件在开仓前检测为 `UNSUPPORTED`，不再当作行情/执行
+BLOCKED。要跑通 pair canary，需在 Hyperliquid 测试网切到标准 single-asset 账户，或等待产品支持 unified。
 
 ## 场景与已有资产保护
 

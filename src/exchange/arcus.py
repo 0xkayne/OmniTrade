@@ -571,7 +571,10 @@ class ArcusExchange(BaseExchange):
         wire_tif = "GTT" if tif in ("GTC", "GTT") else tif
         # Arcus requires goodTilTime even for IOC/FOK. The signed g field is
         # nanoseconds; the REST body carries goodTilTime in microseconds.
-        good_til_us = int(options.get("goodTilTime", (timestamp + int(31 * 24 * 60 * 60 * 1e9)) // 1000))
+        # The API rejects values that are not strictly more than one calendar
+        # month ahead; 31 days is not enough (testnet returns 400). Use 62 days.
+        month_ns = 62 * 24 * 60 * 60 * 10**9
+        good_til_us = int(options.get("goodTilTime", (timestamp + month_ns) // 1000))
         payload = self._build_place_order_payload(
             address=str(self.master_wallet_address),
             account_index=self.account_index,
@@ -651,7 +654,18 @@ class ArcusExchange(BaseExchange):
 
     async def fetch_order(self, id: str, symbol: str | None = None, params: dict | None = None) -> dict:
         query = self._account_query(params)
-        response = await self._request("GET", f"/v1/order/{id}", params=query, authenticated=True)
+        try:
+            response = await self._request("GET", f"/v1/order/{id}", params=query, authenticated=True)
+        except ArcusError as exc:
+            # Testnet occasionally 404s a just-terminal order on the point lookup
+            # while the same id is already visible in account order history.
+            if exc.code != "404":
+                raise
+            rows = await self._account_rows("/v1/orders", "orders", symbol, params=params)
+            matches = [row for row in rows if str(row.get("orderId", row.get("id"))) == str(id)]
+            if len(matches) != 1:
+                raise
+            response = matches[0]
         order = self._normalize_order(response, symbol)
         if str(order.get("id")) != str(id):
             raise ValueError("Arcus: order query returned a different order")
@@ -711,13 +725,19 @@ class ArcusExchange(BaseExchange):
     async def submit_order(self, request: OrderRequest, instrument: Instrument) -> OrderSnapshot:
         snapshot = await super().submit_order(request, instrument)
         if snapshot.order_id and snapshot.filled_qty_native is not None and snapshot.filled_qty_native > 0:
-            try:
-                return await self.fetch_order_snapshot(request, instrument, snapshot.order_id)
-            except Exception as exc:
-                self.logger.warning(
-                    "Arcus:%s: accepted order needs reconciliation (%s)", request.symbol, type(exc).__name__
-                )
-                return replace(snapshot, status="unknown")
+            last_exc: Exception | None = None
+            for attempt in range(5):
+                try:
+                    return await self.fetch_order_snapshot(request, instrument, snapshot.order_id)
+                except Exception as exc:
+                    last_exc = exc
+                    await asyncio.sleep(0.2 * (attempt + 1))
+            self.logger.warning(
+                "Arcus:%s: accepted order needs reconciliation (%s)",
+                request.symbol,
+                type(last_exc).__name__ if last_exc else "unknown",
+            )
+            return replace(snapshot, status="unknown")
         return snapshot
 
     async def fetch_order_snapshot(

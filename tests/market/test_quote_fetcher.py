@@ -71,6 +71,18 @@ class TestQuoteFetcherFetch:
         after = time.time()
         assert before <= quote.fetched_at <= after
 
+    async def test_fetch_scales_microsecond_exchange_timestamps(self, fetcher, mock_exchange):
+        now_us = int(time.time() * 1_000_000)
+        mock_exchange.set_orderbook(
+            "BTCUSDT",
+            bids=[(50000.0, 1.0)],
+            asks=[(50010.0, 1.0)],
+            timestamp=now_us,
+        )
+        quote = await fetcher.fetch(make_instrument())
+        assert quote.exchange_at == pytest.approx(now_us / 1_000_000.0, abs=1e-6)
+        quote.validate(1000.0)
+
     async def test_fetch_parses_bids_asks_correctly(self, fetcher):
         instr = make_instrument()
         quote = await fetcher.fetch(instr)

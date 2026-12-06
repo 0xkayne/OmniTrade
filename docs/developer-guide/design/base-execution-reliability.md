@@ -84,7 +84,7 @@ Binance 适配声明 GTC/IOC/FOK 与 client ID；Hyperliquid 声明 GTC/IOC 与 
 
 本实现选择受保护限价单，而不是客户端观察到价格偏离后才撤销市价单：后者无法约束已经发生的成交。不引入新的订单服务或消息队列，复用现有 SQLite、CCXT 和五阶段协调器。
 
-Arcus 的可靠性边界还包括：`placeOrder`/`cancelOrder` 返回 `202` 时仅表示请求已接受；最终状态来自 `orders`/`userFills` 或 REST 查询。订单签名使用 Ed25519 typed canonical payload，`ct` 为纳秒时间戳，`g`/`goodTilTime` 必须满足 Arcus 的未来时间要求。能力矩阵需随各 venue 的 API 版本和 testnet 实测维护。交易所接口依据：[Binance 下单接口](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/trading-endpoints)、[Hyperliquid 订单接口](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint)、[Arcus API Reference](../../reference/arcus-api-reference.md)。
+Arcus 的可靠性边界还包括：`placeOrder`/`cancelOrder` 返回 `202` 时仅表示请求已接受；最终状态来自 `orders`/`userFills` 或 REST 查询。订单签名使用 Ed25519 typed canonical payload，`ct` 为纳秒时间戳，`g`/`goodTilTime` 必须满足 Arcus「至少一个日历月之后」的未来时间要求；适配器默认取约 62 天（实测 31 天会被测试网 400 拒绝）。能力矩阵需随各 venue 的 API 版本和 testnet 实测维护。交易所接口依据：[Binance 下单接口](https://developers.binance.com/docs/binance-spot-api-docs/rest-api/trading-endpoints)、[Hyperliquid 订单接口](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/exchange-endpoint)、[Arcus API Reference](../../reference/arcus-api-reference.md)。
 
 ## 7. 验证与上线验收
 
