@@ -853,7 +853,11 @@ class _DexRun:
             owned = list(self.orders[start:])
             try:
                 await self.flatten(exchange, instrument, owned)
-                await self.clean(exchange, instrument)
+                await self.clean(
+                    exchange,
+                    instrument,
+                    allow_fee_dust=instrument.market_type == "spot",
+                )
             except asyncio.CancelledError:
                 self.halted = True
                 self.record(

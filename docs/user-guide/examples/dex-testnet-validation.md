@@ -81,6 +81,10 @@ Arcus 测试网的 L2 买盘深度经常不可成交：按盘口买一价的 red
 
 Hyperliquid 现货若以 base 支付手续费，净持仓可能低于 `qty_step`。套件把这种**已确认手续费粉尘**记为 `fee_dust` 证据并允许终态账户保留，不再为强平粉尘而 halt。
 
+双腿 Canary 走共享 L2 协调器。Hyperliquid **unified** 账户模式不满足协调器永续执行的
+`one-way + single-asset` 账户校验，会在 Validate 阶段 `REJECTED`（不是行情过期）。要跑通
+pair canary，需在 Hyperliquid 测试网使用标准 single-asset 账户，或等待产品支持 unified。
+
 ## 场景与已有资产保护
 
 每个交易场景前重新检查所选 symbol。永续必须为零仓位且无挂单；现货必须无挂单且

@@ -281,6 +281,13 @@ class HedgedExecutor:
         )
         status = result.get("status")
         reason = result.get("reason") or "; ".join(leg.error for leg in legs if leg.error) or None
+        failures = result.get("validation_failures") or []
+        if failures:
+            detail = "; ".join(
+                f"{item.get('venue')}: {item.get('reason')}" for item in failures if isinstance(item, dict)
+            )
+            if detail:
+                reason = f"{reason}: {detail}" if reason else detail
         if uncertain:
             business_status, reason = "recovery", "owned quantities remain unresolved"
         elif status == "ALL_FILLED":
